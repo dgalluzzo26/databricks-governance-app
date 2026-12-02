@@ -94,6 +94,17 @@ targets:
     variables:
       sync_job_run_as_sp: c300a3e9-7bea-4035-9022-b0b1346ec68f
 
+  # Isolated sandbox workspace (governance-app-sandbox, us-west-2) with its own metastore.
+  # Deployed as the governance-app-sp service principal (Account Admin, workspace admin),
+  # not a user profile. Infra lives in /Users/david.galluzzo/FBR/databricks-sandbox-infra.
+  sbx:
+    workspace:
+      host: https://dbc-a1f213b9-0932.cloud.databricks.com
+      profile: govapp-sbx-sp
+    variables:
+      admin_group: govapp-sbx-admins
+      sync_job_run_as_sp: c6e57d28-2770-4b4b-8c3d-767c7ae1c1d0
+
   # Same workspace, Delta storage backend. Uses its own names because each bundle target
   # owns the resources it creates.
   dev-delta:

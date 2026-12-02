@@ -270,8 +270,10 @@ class ServiceContainer:
             self.app_settings.apply()
         except Exception:
             logger.exception("Could not apply app settings (metadata cache switch)")
+        mirror_thread: threading.Thread | None = None
         if mirror_uc and mirror_in_background:
-            threading.Thread(target=self._mirror_to_uc, name="uc-mirror-resync", daemon=True).start()
+            mirror_thread = threading.Thread(target=self._mirror_to_uc, name="uc-mirror-resync", daemon=True)
+            mirror_thread.start()
         elif mirror_uc:
             self._mirror_to_uc()
         if sync_schedule:
@@ -281,8 +283,32 @@ class ServiceContainer:
             self.metrics.start()
             self.tasks.start()
             self.recovery.start_scheduler()
+            if self.config.mask_rules_auto_seed:
+                threading.Thread(
+                    target=self._bootstrap_mask_rules,
+                    args=(mirror_thread,),
+                    name="mask-rules-bootstrap",
+                    daemon=True,
+                ).start()
         if mirror_in_background:
             threading.Thread(target=self._warm_caches, name="cache-warm", daemon=True).start()
+
+    def _bootstrap_mask_rules(self, after: threading.Thread | None) -> None:
+        """Seed the built-in mask rules for a new app (logs failures; retried on the next start).
+
+        Waits for the UC mirror resync when one is running so the two never write the mirror
+        tables at the same time.
+        """
+        if after is not None:
+            after.join()
+        try:
+            if self.mask_rules.bootstrap_defaults():
+                logger.info("Seeded the default mask rules")
+        except Exception:
+            logger.exception(
+                "Could not seed the default mask rules; they are retried on the next start "
+                "or can be seeded from Mask rules > Seed defaults"
+            )
 
     def _warm_caches(self) -> None:
         """Preload slow metadata (ABAC policies, enrolled catalogs) so first viewers do not wait."""

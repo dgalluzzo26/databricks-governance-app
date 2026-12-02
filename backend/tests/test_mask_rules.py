@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app.core.errors import InvalidRequestError
+from backend.app.core.errors import InvalidRequestError, UpstreamError
 from backend.app.models.identity_attribute import GovernedTagSummary
 from backend.app.models.mask_rule import (
     MaskHandler,
@@ -93,6 +94,66 @@ def test_seed_defaults_and_unknown_falls_back_via_full(container) -> None:  # no
     status = service.pack_status()
     assert status.config.joinable_salt_configured is True
     assert status.config.in_sync is True
+
+
+def test_bootstrap_seeds_an_empty_app_once(container) -> None:  # noqa: ANN001
+    service, _ = _service(container)
+    assert service.bootstrap_defaults() is True
+    keys = {r.rule_key for r in service.list_rules().rules}
+    assert {"full", "email", "phone", "joinable", "keep_last_4"} <= keys
+    assert service.pack_status().config.joinable_salt_configured is True
+    state = container.storage.settings.get_all()["mask_rules_bootstrap"]
+    assert state["state"] == "done"
+    # A restart does nothing, and a rule an admin removes afterwards is not brought back.
+    service.delete_rule("phone", _admin())  # type: ignore[arg-type]
+    assert service.bootstrap_defaults() is False
+    assert "phone" not in {r.rule_key for r in service.list_rules().rules}
+
+
+def test_bootstrap_leaves_an_app_with_rules_alone(container) -> None:  # noqa: ANN001
+    service, _ = _service(container)
+    service.upsert_rule(
+        UpsertMaskRuleRequest(rule_key="only_mine", handler=MaskHandler.EMAIL, description="mine"),
+        _admin(),  # type: ignore[arg-type]
+    )
+    assert service.bootstrap_defaults() is False
+    assert {r.rule_key for r in service.list_rules().rules} == {"only_mine"}
+    assert container.storage.settings.get_all()["mask_rules_bootstrap"]["state"] == "done"
+
+
+def test_bootstrap_retries_after_a_failed_first_attempt(container) -> None:  # noqa: ANN001
+    service, _ = _service(container)
+    tags = service._governed_tags  # type: ignore[attr-defined]
+    real_ensure = tags.ensure_values
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise UpstreamError("admin credentials not ready")
+
+    tags.ensure_values = _fail  # type: ignore[method-assign]
+    with pytest.raises(UpstreamError):
+        service.bootstrap_defaults()
+    assert container.storage.settings.get_all()["mask_rules_bootstrap"]["state"] == "pending"
+    assert container.storage.settings.get_all()["mask_rules_bootstrap_lock"] == {}
+
+    tags.ensure_values = real_ensure  # type: ignore[method-assign]
+    assert service.bootstrap_defaults() is True
+    assert container.storage.settings.get_all()["mask_rules_bootstrap"]["state"] == "done"
+    assert {"full", "email", "phone"} <= {r.rule_key for r in service.list_rules().rules}
+
+
+def test_bootstrap_skips_while_another_instance_holds_the_lease(container) -> None:  # noqa: ANN001
+    service, _ = _service(container)
+    container.storage.settings.put_many(
+        {
+            "mask_rules_bootstrap_lock": {
+                "run_id": "peer",
+                "started_at": datetime.now(UTC).isoformat(),
+            }
+        },
+        "system",
+    )
+    assert service.bootstrap_defaults() is False
+    assert service.list_rules().rules == []
 
 
 def test_upsert_builtin_rule_ensures_tag_and_sync(container) -> None:  # noqa: ANN001

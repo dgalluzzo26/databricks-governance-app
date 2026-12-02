@@ -236,7 +236,11 @@ who will review requests under that path.
 
 ### 5b. Mask rules
 
-1. Open **Mask rules** → seed default built-in rules (if the registry is empty).
+1. Open **Mask rules** and confirm the default built-in rules are listed. A new app seeds them
+   itself on first start (see
+   [first-start seeding](mask-and-row-filter-flows.md#first-start-seeding-of-the-default-mask-rules));
+   **Seed defaults** is still there if seeding failed or you turned it off
+   (`MASK_RULES_AUTO_SEED=false`).
 2. **Sync / ensure pack** so UC functions, the `mask_rule` tag values, and the metastore mask
    policies exist.
 
@@ -376,7 +380,7 @@ Copy this for a new workspace:
 - [ ] `seed_data_governance_demo.py` completed (or your own tagged tables exist)
 - [ ] Demo (or real) catalogs enrolled with `data_access_controlled=true`
 - [ ] Identity definitions: sensitivity + data access
-- [ ] Mask rules seeded + pack ensured
+- [ ] Default mask rules listed (seeded automatically on first start) + pack ensured
 - [ ] Row-filter dimensions + pack ensured
 - [ ] Data Access readiness green for dry-run (and apply when ready)
 - [ ] Dry-run inspected; apply run succeeded for a test path

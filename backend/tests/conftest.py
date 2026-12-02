@@ -84,6 +84,8 @@ def config(tmp_path: Path) -> AppConfig:
         storage_backend=StorageBackend.MEMORY,
         admin_group="admins",
         frontend_dist=tmp_path / "missing-dist",
+        # Startup would otherwise seed the default mask rules, which tests set up themselves.
+        mask_rules_auto_seed=False,
         _env_file=None,
     )
 

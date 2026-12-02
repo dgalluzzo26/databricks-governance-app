@@ -143,3 +143,60 @@ def test_progress_handles_empty_totals(caplog: pytest.LogCaptureFixture) -> None
     with caplog.at_level(logging.INFO, logger="backend.app.services.data_access_progress"):
         prof.Progress("none", 0).tick()
     assert any("progress none 1 of 0 (100%)" in r.message for r in caplog.records)
+
+
+def test_phase_logs_start_and_done_and_tracks_the_current_step(caplog: pytest.LogCaptureFixture) -> None:
+    profiler = prof.RunProfiler()
+    with (
+        caplog.at_level(logging.INFO, logger="backend.app.services.data_access_progress"),
+        prof.profiling(profiler),
+        prof.phase("apply.nest"),
+    ):
+        assert "apply.nest" in prof.activity_snapshot()
+    messages = [r.getMessage() for r in caplog.records]
+    assert "step start apply.nest" in messages
+    assert any(m.startswith("step done apply.nest in ") for m in messages)
+    assert "step=idle" in prof.activity_snapshot()
+
+
+def test_failed_phase_logs_an_error_and_keeps_the_step_clean(caplog: pytest.LogCaptureFixture) -> None:
+    profiler = prof.RunProfiler()
+    with (
+        caplog.at_level(logging.INFO, logger="backend.app.services.data_access_progress"),
+        pytest.raises(RuntimeError),
+        prof.profiling(profiler),
+        prof.phase("apply.grants"),
+    ):
+        raise RuntimeError("warehouse down")
+    assert any("step failed apply.grants" in r.getMessage() for r in caplog.records)
+    assert "step=idle" in prof.activity_snapshot()
+
+
+def test_heartbeat_names_the_in_flight_call_and_failed_calls_are_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seen: list[str] = []
+    with caplog.at_level(logging.INFO, logger="backend.app.services.data_access_progress"):
+        with (
+            prof.profiling(prof.RunProfiler()),
+            prof.phase("apply.nest"),
+            prof.timed_call("scim.patch_group"),
+        ):
+            seen.append(prof.activity_snapshot("test"))
+        with pytest.raises(ValueError), prof.timed_call("scim.create_group"):
+            raise ValueError("already exists")
+    assert "scim.patch_group for" in seen[0] and "step=apply.nest" in seen[0]
+    assert "in_flight_calls=0" not in seen[0]
+    assert "in_flight_calls=0" in prof.activity_snapshot("test")
+    assert any("call failed scim.create_group" in r.getMessage() for r in caplog.records)
+
+
+def test_heartbeat_logs_while_the_block_runs(caplog: pytest.LogCaptureFixture) -> None:
+    import time
+
+    with (
+        caplog.at_level(logging.INFO, logger="backend.app.services.data_access_progress"),
+        prof.heartbeat("unit", interval=0.01),
+    ):
+        time.sleep(0.1)
+    assert any(r.getMessage().startswith("heartbeat unit step=") for r in caplog.records)

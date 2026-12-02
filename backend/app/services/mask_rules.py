@@ -18,9 +18,10 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from backend.app.clients.cache import TtlCache
 from backend.app.clients.sql import SqlExecutor, quote_identifier, string_literal
@@ -71,6 +72,20 @@ DEFAULT_RULES: list[tuple[str, str, MaskHandler, dict]] = [
 
 PROTECTED_RULE_KEYS = {"full"}
 
+# First-start seeding of the built-in rules. The state blob lives in app settings so every
+# instance and every restart sees it: absent = never tried, "pending" = started but not
+# finished (retried on the next start), "done" = finished or skipped (never repeated).
+BOOTSTRAP_KEY = "mask_rules_bootstrap"
+_BOOTSTRAP_LOCK_KEY = "mask_rules_bootstrap_lock"
+_BOOTSTRAP_LOCK_STALE = timedelta(minutes=10)
+
+BOOTSTRAP_ACTOR = CurrentUser(
+    user_name="system",
+    email="governance-app@local",
+    display_name="App bootstrap",
+    is_admin=True,
+)
+
 _JSON_BLOCK = re.compile(r"\{[\s\S]*\}")
 
 
@@ -108,6 +123,7 @@ class MaskRuleService:
         self._metadata_cache = metadata_cache
         self._workspace = workspace
         self._policy_exceptions = policy_exceptions
+        self._bootstrap_lock = threading.Lock()
 
     @property
     def tag_key(self) -> str:
@@ -292,6 +308,85 @@ class MaskRuleService:
         self.regenerate_apply_mask_rule()
         self._audit("mask_rule.seeded", actor.user_name, {"count": len(DEFAULT_RULES)})
         return self.list_rules()
+
+    def bootstrap_defaults(self, actor: CurrentUser = BOOTSTRAP_ACTOR) -> bool:
+        """Seed the built-in rules once for a new app; never touch an app that has rules.
+
+        Called at app start. An app that already has rules (an existing deployment) is marked
+        done and left alone, so rules an admin removed are not brought back. A first attempt
+        that fails part way (for example before the admin credentials are ready) stays
+        ``pending`` and is retried on the next start; seeding only adds missing defaults. A
+        shared lease keeps two app instances from seeding at once, which would otherwise risk
+        two different joinable salts.
+
+        Args:
+            actor: Principal recorded on the audit events; defaults to the system actor.
+
+        Returns:
+            True when this call seeded the defaults, False when nothing needed doing or another
+            instance holds the lease.
+
+        Raises:
+            UpstreamError: If the governed tag update or UC SQL fails (state stays pending).
+        """
+        state = self._bootstrap_state()
+        if state == "done":
+            return False
+        if state is None and self._storage.mask_rules.list_rules():
+            self._write_bootstrap_state("done", actor)
+            return False
+
+        run_id = str(uuid.uuid4())
+        if not self._acquire_bootstrap_lease(run_id):
+            return False
+        try:
+            # Re-check after taking the lease so a peer that just finished is not repeated.
+            if self._bootstrap_state() == "done":
+                return False
+            self._write_bootstrap_state("pending", actor)
+            self.seed_defaults(actor)
+            self._write_bootstrap_state("done", actor)
+            return True
+        finally:
+            self._release_bootstrap_lease(run_id)
+
+    def _bootstrap_state(self) -> str | None:
+        """Return the stored bootstrap state (``pending`` / ``done``), or None if never tried."""
+        raw = self._storage.settings.get_all().get(BOOTSTRAP_KEY)
+        state = raw.get("state") if isinstance(raw, dict) else None
+        return str(state) if state else None
+
+    def _write_bootstrap_state(self, state: str, actor: CurrentUser) -> None:
+        """Persist the bootstrap state with a timestamp."""
+        self._storage.settings.put_many(
+            {BOOTSTRAP_KEY: {"state": state, "at": datetime.now(UTC).isoformat()}},
+            actor.user_name,
+        )
+
+    def _acquire_bootstrap_lease(self, run_id: str) -> bool:
+        """Take the seeding lease unless a non-stale lease is held by another instance."""
+        with self._bootstrap_lock:
+            current = self._storage.settings.get_all().get(_BOOTSTRAP_LOCK_KEY) or {}
+            held_at = current.get("started_at") if isinstance(current, dict) else None
+            if held_at:
+                try:
+                    when = datetime.fromisoformat(str(held_at).replace("Z", "+00:00"))
+                except ValueError:
+                    when = None
+                if when is not None and datetime.now(UTC) - when < _BOOTSTRAP_LOCK_STALE:
+                    return False
+            self._storage.settings.put_many(
+                {_BOOTSTRAP_LOCK_KEY: {"run_id": run_id, "started_at": datetime.now(UTC).isoformat()}},
+                "system",
+            )
+            return True
+
+    def _release_bootstrap_lease(self, run_id: str) -> None:
+        """Clear the seeding lease if it still belongs to ``run_id``."""
+        with self._bootstrap_lock:
+            current = self._storage.settings.get_all().get(_BOOTSTRAP_LOCK_KEY) or {}
+            if isinstance(current, dict) and current.get("run_id") == run_id:
+                self._storage.settings.put_many({_BOOTSTRAP_LOCK_KEY: {}}, "system")
 
     def ensure_salt(self, actor: CurrentUser, *, rotate: bool = False) -> MaskingConfigStatus:
         """Create the joinable-hash salt if missing, or replace it when ``rotate`` is set.

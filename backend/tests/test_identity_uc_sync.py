@@ -122,7 +122,7 @@ def test_full_sync_holds_the_mirror_lock() -> None:
 
 
 def _container() -> ServiceContainer:
-    config = AppConfig(_env_file=None, STORAGE_BACKEND="memory")  # type: ignore[call-arg]
+    config = AppConfig(_env_file=None, STORAGE_BACKEND="memory", MASK_RULES_AUTO_SEED=False)  # type: ignore[call-arg]
     return ServiceContainer.build(config, storage=InMemoryStorageProvider())
 
 
@@ -145,3 +145,46 @@ def test_startup_mirror_runs_inline_in_background_or_not_at_all(monkeypatch) -> 
     done.clear()
     container.startup(sync_schedule=False, mirror_in_background=True)
     assert done.wait(5) and calls[-1] == "uc-mirror-resync"
+
+
+def _seed_container(monkeypatch, *, auto_seed: bool) -> tuple[ServiceContainer, list[str], threading.Event]:  # noqa: ANN001
+    config = AppConfig(  # type: ignore[call-arg]
+        _env_file=None, STORAGE_BACKEND="memory", MASK_RULES_AUTO_SEED=auto_seed
+    )
+    container = ServiceContainer.build(config, storage=InMemoryStorageProvider())
+    order: list[str] = []
+    seeded = threading.Event()
+
+    def _mirror() -> None:
+        order.append("mirror")
+
+    def _bootstrap(*_args: object, **_kwargs: object) -> bool:
+        order.append("bootstrap")
+        seeded.set()
+        return True
+
+    monkeypatch.setattr(container, "_mirror_to_uc", _mirror)
+    monkeypatch.setattr(container, "_ensure_admin_credentials", lambda: None)
+    monkeypatch.setattr(container.metrics, "start", lambda: None)
+    monkeypatch.setattr(container.tasks, "start", lambda: None)
+    monkeypatch.setattr(container.recovery, "start_scheduler", lambda: None)
+    monkeypatch.setattr(container.mask_rules, "bootstrap_defaults", _bootstrap)
+    return container, order, seeded
+
+
+def test_startup_seeds_mask_rules_in_the_background_after_the_mirror(monkeypatch) -> None:  # noqa: ANN001
+    container, order, seeded = _seed_container(monkeypatch, auto_seed=True)
+    container.startup(sync_schedule=False, mirror_in_background=True)
+    assert seeded.wait(5)
+    assert order == ["mirror", "bootstrap"]
+
+
+def test_startup_skips_mask_rule_seeding_when_disabled_or_on_the_sync_job_path(monkeypatch) -> None:  # noqa: ANN001
+    container, order, seeded = _seed_container(monkeypatch, auto_seed=False)
+    container.startup(sync_schedule=False)
+    assert not seeded.wait(0.3)
+
+    container, order, seeded = _seed_container(monkeypatch, auto_seed=True)
+    container.startup(migrate_storage=False, sync_schedule=False, mirror_uc=False)
+    assert not seeded.wait(0.3)
+    assert order == []

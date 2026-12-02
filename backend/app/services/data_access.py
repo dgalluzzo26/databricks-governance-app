@@ -97,6 +97,7 @@ from backend.app.services.data_access_planner import (
 from backend.app.services.data_access_profile import (
     Progress,
     RunProfiler,
+    heartbeat,
     note,
     phase,
     profiling,
@@ -750,7 +751,14 @@ class DataAccessService:
         for name, seconds in (preflight or {}).items():
             profiler.add_phase(name, seconds)
         try:
-            with profiling(profiler):
+            with profiling(profiler), heartbeat(f"{mode} {run_id}"):
+                logger.info(
+                    "sync start run=%s mode=%s trigger=%s actor=%s",
+                    run_id,
+                    mode,
+                    getattr(trigger, "value", trigger),
+                    actor,
+                )
                 finished = self._run_sync_body(running, mode=mode, started=started)
                 with phase("write_run"):
                     finished = finished.model_copy(update={"profile": profiler.snapshot()})
@@ -1966,8 +1974,10 @@ class DataAccessService:
             len(plan.grants_to_add),
             len(plan.grants_to_revoke),
         )
+        mark = len(errors)
         with phase("apply.groups"):
             group_ids = self._ensure_groups(plan.groups, errors, failures)
+        mark = self._report_step("apply.groups", errors, mark)
         with phase("apply.workspace_access"):
             planned = {g.name.lower() for g in plan.groups}
             WorkspaceGroupAccess(lambda: self._factory.admin().api_client).ensure(
@@ -1975,8 +1985,10 @@ class DataAccessService:
                 settings.workspace_entitlements,
                 errors,
             )
+        mark = self._report_step("apply.workspace_access", errors, mark)
         with phase("apply.nest"):
             self._nest_groups(plan.groups, group_ids, errors, failures)
+        mark = self._report_step("apply.nest", errors, mark)
         with phase("apply.membership"):
             self._apply_membership(
                 plan.membership_changes,
@@ -1985,6 +1997,7 @@ class DataAccessService:
                 failures,
                 concurrency=settings.membership_concurrency,
             )
+        mark = self._report_step("apply.membership", errors, mark)
         statements = len(plan.grants_to_add) + len(plan.grants_to_revoke)
         with (
             phase("apply.grants"),
@@ -2003,7 +2016,23 @@ class DataAccessService:
                 failures,
                 concurrency=capacity.concurrency,
             )
+        self._report_step("apply.grants", errors, mark)
         return plan.model_copy(update={"apply_errors": errors, "apply_failures": failures})
+
+    @staticmethod
+    def _report_step(step: str, errors: list[str], since: int) -> int:
+        """Log how many errors this apply step added and the first few; return the new mark."""
+        new = errors[since:]
+        if new:
+            logger.warning(
+                "step %s finished with %d error(s); first: %s",
+                step,
+                len(new),
+                " | ".join(new[:5])[:1500],
+            )
+        else:
+            logger.info("step %s finished with no new errors", step)
+        return len(errors)
 
     def _ensure_groups(
         self,
@@ -2021,12 +2050,20 @@ class DataAccessService:
                     ids[str(name).lower()] = str(gid)
         except DatabricksError as exc:
             errors.append(f"list account groups: {exc}")
-        for planned in groups:
+        pending = [g for g in groups if g.name.lower() not in ids]
+        logger.info(
+            "account groups: %d planned, %d already exist, %d to create",
+            len(groups),
+            len(groups) - len(pending),
+            len(pending),
+        )
+        created = recovered = failed = 0
+        progress = Progress("groups.create", len(pending))
+        for planned in pending:
             key = planned.name.lower()
-            if key in ids:
-                continue
             try:
                 ids[key] = self._account_scim_create_group(planned.name)
+                created += 1
             except Exception as exc:  # noqa: BLE001
                 try:
                     found = next(
@@ -2041,12 +2078,22 @@ class DataAccessService:
                     )
                     if found and found.get("id"):
                         ids[key] = str(found["id"])
+                        recovered += 1
+                        progress.tick()
                         continue
                 except Exception:  # noqa: BLE001
                     pass
+                failed += 1
                 errors.append(f"create group {planned.name}: {exc}")
                 if failures is not None:
                     failures[group_key(GapKind.GROUP_CREATE, planned.name)] = str(exc)
+            progress.tick()
+        logger.info(
+            "account groups done: created=%d found_after_create=%d failed=%d",
+            created,
+            recovered,
+            failed,
+        )
         return ids
 
     def _nest_groups(
@@ -2061,9 +2108,15 @@ class DataAccessService:
         Links the inventory already shows as present (``nest_exists``) are skipped so a
         stable hierarchy does not re-PATCH Account SCIM on every apply.
         """
-        for planned in groups:
-            if not planned.parent_group or planned.nest_exists:
-                continue
+        pending = [g for g in groups if g.parent_group and not g.nest_exists]
+        logger.info(
+            "nests: %d to link, %d already linked",
+            len(pending),
+            sum(1 for g in groups if g.parent_group) - len(pending),
+        )
+        progress = Progress("nests", len(pending))
+        for planned in pending:
+            progress.tick()
             key = nest_key(planned.name, planned.parent_group)
             child_id = group_ids.get(planned.name.lower())
             parent_id = group_ids.get(planned.parent_group.lower())

@@ -485,9 +485,31 @@ backend is active).
 
 ---
 
+## First-start seeding of the default mask rules
+
+A new app starts with an empty rule registry. On the first start of the serving app, a background
+thread (after the UC mirror resync) seeds the built-in rules (`full`, `email`, `phone`, `joinable`,
+`keep_last_4`), the joinable salt, and the `mask_rule` tag values, then regenerates
+`apply_mask_rule`. It does the same work as **Mask rules → Seed defaults**.
+
+- **Once only.** Progress is stored in app settings (`mask_rules_bootstrap`): absent = never
+  tried, `pending` = started but not finished (retried on the next start), `done` = finished.
+  Rules an admin deletes later are not brought back.
+- **Existing apps are untouched.** An app that already has rules is marked `done` and left alone.
+- **One instance seeds.** A shared lease (`mask_rules_bootstrap_lock`) keeps two app instances
+  from seeding at once, which could produce two different joinable salts.
+- **Not the policies.** Seeding does not create the metastore mask policies; run **Sync registry,
+  UDF and policy** for that.
+- **Failures are logged, not fatal.** If seeding fails (for example the admin secret scope is not
+  readable yet) the app still starts and retries on the next start. **Seed defaults** in the UI
+  still works at any time.
+- **Switch.** Set `MASK_RULES_AUTO_SEED=false` to turn it off. The sync Job never seeds.
+
 ## Operational checklist
 
-1. After deploy: **Mask rules → Seed** (if empty) → **Sync registry, UDF and policy**  
+1. After deploy: the default mask rules are seeded automatically on the first start of a new app
+   (see [First-start seeding](#first-start-seeding-of-the-default-mask-rules)); confirm they are
+   listed under **Mask rules**, then **Sync registry, UDF and policy**  
 2. **Row filters → Sync pack** after adding dimensions  
 3. Tag columns with the three sensitivity tags + `data_type` + optional `mask_rule`  
 4. Attach at most one `row_filter` dimension per table  
