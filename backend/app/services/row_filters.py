@@ -272,9 +272,7 @@ class RowFilterService:
         access_path = self._require_access_path(request.access_path)
         existing = self._storage.identity_attributes.get_definition(key)
         if existing is not None and existing.value_source == ValueSource.GOVERNED_TAGS:
-            raise InvalidRequestError(
-                f"Attribute '{key}' already exists as a governed-tag definition"
-            )
+            raise InvalidRequestError(f"Attribute '{key}' already exists as a governed-tag definition")
         with step("Save dimension definition"):
             definition = self._identity.upsert_definition(
                 UpsertAttributeDefinitionRequest(

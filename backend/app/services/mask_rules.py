@@ -23,12 +23,15 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from pydantic import ValidationError
+
 from backend.app.clients.cache import TtlCache
 from backend.app.clients.sql import SqlExecutor, quote_identifier, string_literal
 from backend.app.clients.workspace import WorkspaceClientFactory
 from backend.app.core.config import AppConfig
 from backend.app.core.errors import InvalidRequestError, NotFoundError, UpstreamError
 from backend.app.models.audit import AuditEvent
+from backend.app.models.data_access import DataAccessSettings
 from backend.app.models.mask_rule import (
     MaskHandler,
     MaskHandlerDraft,
@@ -72,9 +75,15 @@ DEFAULT_RULES: list[tuple[str, str, MaskHandler, dict]] = [
 
 PROTECTED_RULE_KEYS = {"full"}
 
+
 # First-start seeding of the built-in rules. The state blob lives in app settings so every
 # instance and every restart sees it: absent = never tried, "pending" = started but not
 # finished (retried on the next start), "done" = finished or skipped (never repeated).
+def _sql_tag(key: str) -> str:
+    """Governed tag name as it appears inside a single-quoted SQL literal (lowercase, escaped)."""
+    return key.strip().lower().replace("'", "''")
+
+
 BOOTSTRAP_KEY = "mask_rules_bootstrap"
 _BOOTSTRAP_LOCK_KEY = "mask_rules_bootstrap_lock"
 _BOOTSTRAP_LOCK_STALE = timedelta(minutes=10)
@@ -124,6 +133,22 @@ class MaskRuleService:
         self._workspace = workspace
         self._policy_exceptions = policy_exceptions
         self._bootstrap_lock = threading.Lock()
+
+    def tag_keys(self) -> tuple[str, str]:
+        """Governed tag keys ``(mask_rule, data_type)`` from the saved Data access settings.
+
+        Falls back to the environment defaults (``MASK_RULE_TAG_KEY``, ``DATA_TYPE_TAG_KEY``)
+        when no settings are saved yet or the saved blob is invalid.
+        """
+        fallback = (self._config.mask_rule_tag_key.lower(), self._config.data_type_tag_key.lower())
+        raw = self._storage.settings.get_all().get("data_access")
+        if not raw:
+            return fallback
+        try:
+            saved = DataAccessSettings.model_validate(raw)
+        except ValidationError:
+            return fallback
+        return (saved.mask_rule_tag_key.lower(), saved.data_type_tag_key.lower())
 
     @property
     def tag_key(self) -> str:
@@ -670,7 +695,8 @@ class MaskRuleService:
                 {"c": self._config.app_catalog, "s": self._config.abac_function_schema},
             )
             body = str(sig[0].get("routine_definition") or "") if sig else ""
-            passes = "mask_rule" in body.lower() or "apply_mask_rule" in body.lower()
+            mask_rule_key = self.tag_keys()[0]
+            passes = mask_rule_key in body.lower() or "apply_mask_rule" in body.lower()
             apply = self._sql.query(
                 "SELECT routine_definition FROM system.information_schema.routines "
                 "WHERE routine_catalog = :c AND routine_schema = :s "
@@ -782,10 +808,11 @@ class MaskRuleService:
         """
         name = self._config.mask_variant_policy_name
         when_clause, except_clause = self._policy_scope_clauses()
+        mask_rule, data_type = (_sql_tag(key) for key in self.tag_keys())
         self._sql.execute(
             f"""
             CREATE OR REPLACE POLICY {name} ON METASTORE
-            COMMENT 'Mask sensitivity columns (non-geo); presentation via mask_rule'
+            COMMENT 'Mask sensitivity columns (non-geo); presentation via {mask_rule}'
             COLUMN MASK {self.function_name}
             TO `account users`{except_clause}
             FOR TABLES
@@ -793,15 +820,15 @@ class MaskRuleService:
             MATCH COLUMNS (
               has_tag('access_path')
               AND has_tag('sensitivity')
-              AND has_tag('data_type')
-              AND NOT has_tag_value('data_type', 'geometry')
-              AND NOT has_tag_value('data_type', 'geography')
+              AND has_tag('{data_type}')
+              AND NOT has_tag_value('{data_type}', 'geometry')
+              AND NOT has_tag_value('{data_type}', 'geography')
             ) AS c
             ON COLUMN c
             USING COLUMNS (
               get_column_tag_value(c, 'access_path'),
               get_column_tag_value(c, 'sensitivity'),
-              get_column_tag_value(c, 'mask_rule')
+              get_column_tag_value(c, '{mask_rule}')
             )
             """
         )
@@ -859,6 +886,7 @@ class MaskRuleService:
         principals) get ``NULL``. Scoped to enrolled catalogs like the variant policy.
         """
         when_clause, except_clause = self._policy_scope_clauses()
+        data_type = _sql_tag(self.tag_keys()[1])
         for kind, name in (
             ("geometry", self._config.mask_geometry_policy_name),
             ("geography", self._config.mask_geography_policy_name),
@@ -874,7 +902,7 @@ class MaskRuleService:
                 MATCH COLUMNS (
                   has_tag('access_path')
                   AND has_tag('sensitivity')
-                  AND has_tag_value('data_type', '{kind}')
+                  AND has_tag_value('{data_type}', '{kind}')
                 ) AS c
                 ON COLUMN c
                 USING COLUMNS (

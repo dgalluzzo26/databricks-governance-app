@@ -85,13 +85,12 @@ def _require_identifier(value: str, label: str) -> str:
     return name
 
 
-_TAG_KEYS = (
-    "access_path",
-    "sensitivity",
-    "mask_rule",
-    "data_type",
-    "row_filter",
-)
+_BASE_TAG_KEYS = ("access_path", "sensitivity", "row_filter")
+
+
+def _tag_keys(mask_rule_key: str, data_type_key: str) -> tuple[str, ...]:
+    """Governed tag names the explorer reads; the mask rule and data type keys come from settings."""
+    return (*_BASE_TAG_KEYS, mask_rule_key, data_type_key)
 
 
 class _ColumnSource(NamedTuple):
@@ -372,13 +371,7 @@ class AccessExplorerService:
                 )
                 continue
             raw_tags = tags_by_col.get(col_name, {})
-            tags = ColumnTagMap(
-                sensitivity_category=raw_tags.get("access_path"),
-                sensitivity=raw_tags.get("sensitivity"),
-                mask_rule=raw_tags.get("mask_rule"),
-                data_type=raw_tags.get("data_type"),
-                row_filter=raw_tags.get("row_filter"),
-            )
+            tags = self._column_tag_map(raw_tags)
             insights.append(
                 self._column_insight(
                     column_name=col_name,
@@ -617,6 +610,7 @@ class AccessExplorerService:
 
     def _column_tags_for_table(self, catalog: str, schema: str, table: str) -> dict[str, dict[str, str]]:
         """Read explorer-relevant column tags for one table or view, keyed by column name."""
+        tag_in_list = ", ".join(string_literal(k) for k in _tag_keys(*self._mask_rules.tag_keys()))
         tag_rows = self._sql.query(
             f"""
             SELECT column_name, tag_name, tag_value
@@ -624,7 +618,7 @@ class AccessExplorerService:
             WHERE catalog_name = {string_literal(catalog)}
               AND schema_name = {string_literal(schema)}
               AND table_name = {string_literal(table)}
-              AND lower(tag_name) IN ({", ".join(string_literal(k) for k in _TAG_KEYS)})
+              AND lower(tag_name) IN ({tag_in_list})
             """
         )
         tags_by_col: dict[str, dict[str, str]] = defaultdict(dict)
@@ -708,13 +702,7 @@ class AccessExplorerService:
         candidates: list[tuple[_ColumnSource, ColumnAccessInsight]] = []
         for source in sources:
             raw = source_tags.get(source.table_full_name, {}).get(source.column_name, {})
-            tags = ColumnTagMap(
-                sensitivity_category=raw.get("access_path"),
-                sensitivity=raw.get("sensitivity"),
-                mask_rule=raw.get("mask_rule"),
-                data_type=raw.get("data_type"),
-                row_filter=raw.get("row_filter"),
-            )
+            tags = self._column_tag_map(raw)
             candidates.append(
                 (
                     source,
@@ -760,6 +748,17 @@ class AccessExplorerService:
             self._row_filter_insight(catalog, schema, view, held, {column: {"row_filter": dim}})
             for dim, column in first_column.values()
         ]
+
+    def _column_tag_map(self, raw: dict[str, str]) -> ColumnTagMap:
+        """Column tags read from a lower-case tag dict, using the configured mask rule and data type keys."""
+        mask_rule_key, data_type_key = self._mask_rules.tag_keys()
+        return ColumnTagMap(
+            sensitivity_category=raw.get("access_path"),
+            sensitivity=raw.get("sensitivity"),
+            mask_rule=raw.get(mask_rule_key),
+            data_type=raw.get(data_type_key),
+            row_filter=raw.get("row_filter"),
+        )
 
     def _access_tag_keys(self) -> tuple[str, str, str]:
         """Return the lower-cased data-access tag key, review tag key, and review value."""

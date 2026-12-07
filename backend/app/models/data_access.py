@@ -83,6 +83,11 @@ class DataAccessSettings(ApiModel):
     access_tag_key: str = "access_path"
     review_tag_key: str = "data_governance_status"
     review_tag_value: str = "ready"
+    # Governed tags that pick the mask rule and carry the data type used to route sensitivity
+    # masks (geometry and geography get their own policies). Saved here so admins edit them in
+    # the app; the defaults match the built-in tag names.
+    mask_rule_tag_key: str = "mask_rule"
+    data_type_tag_key: str = "data_type"
     group_prefix: str = "dac_"
     hierarchy_separator: str = "."
     enrollment_catalog_tag_key: str = "data_access_controlled"
@@ -118,6 +123,8 @@ class DataAccessSettings(ApiModel):
         "group_prefix",
         "enrollment_catalog_tag_key",
         "enrollment_catalog_tag_value",
+        "mask_rule_tag_key",
+        "data_type_tag_key",
     )
     @classmethod
     def _strip_nonempty(cls, value: str) -> str:

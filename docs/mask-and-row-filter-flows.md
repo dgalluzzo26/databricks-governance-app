@@ -14,8 +14,13 @@ Default catalog/schema names below assume:
 | `ABAC_FUNCTION_SCHEMA` | `masking_functions` |
 | `MASK_VARIANT_POLICY_NAME` | `mask_sensitivity_variant` |
 | `ROW_FILTER_POLICY_NAME` | `rf_by_dimension` |
-| `MASK_RULE_TAG_KEY` | `mask_rule` |
+| `MASK_RULE_TAG_KEY` | `mask_rule` (fallback; the Data access settings page value wins once saved) |
+| `DATA_TYPE_TAG_KEY` | `data_type` (fallback; the Data access settings page value wins once saved) |
 | `ROW_FILTER_TAG_KEY` | `row_filter` |
+
+The mask rule and data type tag keys are also editable on the **Data access settings** page
+(`maskRuleTagKey`, `dataTypeTagKey`). Changing either one does not retag columns. Retag the
+affected columns with the new key, then sync the mask pack, or the policies will not match.
 
 Code owners:
 

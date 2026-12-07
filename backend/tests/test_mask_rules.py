@@ -327,3 +327,19 @@ def test_ensure_pack_creates_auth_functions_before_policies(container) -> None: 
     geo_policy = first("POLICY mask_sensitivity_geometry ")
     assert has_sensitivity < mask_variant < variant_policy
     assert mask_variant < geo_policy
+
+
+def test_tag_keys_follow_saved_data_access_settings(container) -> None:  # noqa: ANN001
+    service, sql = _service(container)
+    assert service.tag_keys() == ("mask_rule", "data_type")
+
+    container.storage.settings.put_many(
+        {"data_access": {"mask_rule_tag_key": "Redact_Rule", "data_type_tag_key": "Col_Type"}},
+        "tester",
+    )
+    assert service.tag_keys() == ("redact_rule", "col_type")
+
+    service.ensure_pack(_admin())  # type: ignore[arg-type]
+    geometry = next(s for s in sql.executed if "POLICY mask_sensitivity_geometry " in s)
+    assert "has_tag_value('col_type', 'geometry')" in geometry
+    assert "'data_type'" not in geometry

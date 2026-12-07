@@ -102,7 +102,7 @@ targets:
       host: https://dbc-a1f213b9-0932.cloud.databricks.com
       profile: govapp-sbx-sp
     variables:
-      admin_group: govapp-sbx-admins
+      admin_group: governance-app-sandbox-admins
       sync_job_run_as_sp: c6e57d28-2770-4b4b-8c3d-767c7ae1c1d0
 
   # Same workspace, Delta storage backend. Uses its own names because each bundle target

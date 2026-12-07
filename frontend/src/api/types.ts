@@ -921,6 +921,10 @@ export interface DataAccessSettings {
   accessTagKey: string;
   reviewTagKey: string;
   reviewTagValue: string;
+  /** Governed tag that picks the mask rule on a column (default `mask_rule`). */
+  maskRuleTagKey: string;
+  /** Governed tag that carries the column data type, e.g. geometry (default `data_type`). */
+  dataTypeTagKey: string;
   groupPrefix: string;
   hierarchySeparator: string;
   /** Catalog tag key that enrolls a catalog in the governance perimeter. */

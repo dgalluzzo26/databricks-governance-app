@@ -179,6 +179,8 @@ export const testDataAccessSettings: DataAccessSettingsView = {
     accessTagKey: "access_path",
     reviewTagKey: "data_governance_status",
     reviewTagValue: "ready",
+    maskRuleTagKey: "mask_rule",
+    dataTypeTagKey: "data_type",
     groupPrefix: "dac_",
     hierarchySeparator: ".",
     enrollmentCatalogTagKey: "data_access_controlled",

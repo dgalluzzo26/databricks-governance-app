@@ -208,7 +208,7 @@ When the app first sees an enrolled catalog, it grants the Account Admin SP `MAN
 | `data_governance_status` | Must be `ready` on the **table** for grants eligibility |
 | `data_access_controlled` | Catalog enrollment (`true`) |
 | `access_path` + `sensitivity` | Mask required path (`finance.budget.PII.Name`) |
-| `mask_rule` / `data_type` | Which mask handler to apply (pack sync maintains values) |
+| `mask_rule` / `data_type` | Which mask handler to apply (pack sync maintains values). The key names are set on the Data access settings page (defaults `mask_rule` and `data_type`). |
 | `row_filter` | Dimension key on filtered columns (pack sync maintains values) |
 
 The seed script creates the first four. Mask and row-filter tag values are completed when you

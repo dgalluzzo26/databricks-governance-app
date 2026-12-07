@@ -68,6 +68,8 @@ class AppConfig(BaseSettings):
         row_filter_policy_name: Metastore row-filter policy name (``ROW_FILTER_POLICY_NAME``).
         mask_rule_tag_key: Governed tag that selects mask rules on columns
             (``MASK_RULE_TAG_KEY``).
+        data_type_tag_key: Governed tag that carries the column data type used to route
+            sensitivity masks, for example geometry or geography (``DATA_TYPE_TAG_KEY``).
         mask_rules_auto_seed: Seed the built-in mask rules once when a new app first starts
             with an empty registry (``MASK_RULES_AUTO_SEED``); apps that already have rules
             are left alone.
@@ -129,6 +131,7 @@ class AppConfig(BaseSettings):
     row_filter_tag_key: str = Field("row_filter", alias="ROW_FILTER_TAG_KEY")
     row_filter_policy_name: str = Field("rf_by_dimension", alias="ROW_FILTER_POLICY_NAME")
     mask_rule_tag_key: str = Field("mask_rule", alias="MASK_RULE_TAG_KEY")
+    data_type_tag_key: str = Field("data_type", alias="DATA_TYPE_TAG_KEY")
     mask_rules_auto_seed: bool = Field(True, alias="MASK_RULES_AUTO_SEED")
     mask_variant_policy_name: str = Field("mask_sensitivity_variant", alias="MASK_VARIANT_POLICY_NAME")
     mask_geometry_policy_name: str = Field("mask_sensitivity_geometry", alias="MASK_GEOMETRY_POLICY_NAME")

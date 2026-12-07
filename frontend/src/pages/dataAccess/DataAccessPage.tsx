@@ -572,6 +572,30 @@ function SettingsCard(props: {
             />
           </label>
           <label className={styles.field}>
+            <span className={styles.label}>Mask rule tag</span>
+            <input
+              className={styles.input}
+              value={form.maskRuleTagKey}
+              onChange={(e) => setForm({ ...form, maskRuleTagKey: e.target.value })}
+            />
+            <span className={styles.muted}>
+              Column tag that picks the mask rule. Changing it needs a re-sync of the mask pack and
+              retagged columns.
+            </span>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Data type tag</span>
+            <input
+              className={styles.input}
+              value={form.dataTypeTagKey}
+              onChange={(e) => setForm({ ...form, dataTypeTagKey: e.target.value })}
+            />
+            <span className={styles.muted}>
+              Column tag that carries the data type (for example geometry or geography). Changing it
+              needs a re-sync of the mask pack and retagged columns.
+            </span>
+          </label>
+          <label className={styles.field}>
             <span className={styles.label}>Group prefix</span>
             <input
               className={styles.input}
