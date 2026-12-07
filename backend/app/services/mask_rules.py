@@ -152,8 +152,8 @@ class MaskRuleService:
 
     @property
     def tag_key(self) -> str:
-        """The governed tag key whose values name mask rules."""
-        return self._config.mask_rule_tag_key
+        """The governed tag key whose values name mask rules (saved setting, else env default)."""
+        return self.tag_keys()[0]
 
     @property
     def definitions_table(self) -> str:

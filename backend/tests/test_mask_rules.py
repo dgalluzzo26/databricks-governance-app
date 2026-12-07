@@ -343,3 +343,14 @@ def test_tag_keys_follow_saved_data_access_settings(container) -> None:  # noqa:
     geometry = next(s for s in sql.executed if "POLICY mask_sensitivity_geometry " in s)
     assert "has_tag_value('col_type', 'geometry')" in geometry
     assert "'data_type'" not in geometry
+
+
+def test_mask_rule_tag_key_setting_drives_tag_values_too(container) -> None:  # noqa: ANN001
+    service, _ = _service(container)
+    container.storage.settings.put_many({"data_access": {"mask_rule_tag_key": "redact_rule"}}, "tester")
+
+    assert service.tag_key == "redact_rule"
+    service.seed_defaults(_admin())  # type: ignore[arg-type]
+    assert "full" in service._governed_tags.get_tag("redact_rule").values  # type: ignore[attr-defined]
+    status = service.pack_status()
+    assert status.config.tag_key == "redact_rule"
