@@ -30,6 +30,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from seed_data_governance_demo import (  # noqa: E402
     ACCESS_TAG,
+    ALL_TYPES_SCHEMA,
+    ALL_TYPES_SENSITIVITY_LEAVES,
+    ALL_TYPES_TABLE,
     ENROLLMENT_TAG,
     REVIEW_TAG,
     REVIEW_VALUE,
@@ -37,6 +40,9 @@ from seed_data_governance_demo import (  # noqa: E402
     DatabricksSql,
     _sample,
     _sensitive_tags,
+    all_types_path,
+    build_all_types,
+    ensure_all_types_policies,
     ensure_tag_policy,
     tag_clause,
 )
@@ -420,11 +426,13 @@ def build_subprogram(sql: DatabricksSql, program: Program, sub: Subprogram) -> N
 def access_path_values(model: list[Program]) -> list[str]:
     values = [p.slug for p in model]
     values += [f"{p.slug}.{s.slug}" for p in model for s in p.subprograms]
+    values += [all_types_path(p.slug) for p in model]
     return sorted(set(values))
 
 
 def sensitivity_values(model: list[Program]) -> list[str]:
     values = {leaf for p in model for s in p.subprograms for leaf in s.sensitivity}
+    values |= set(ALL_TYPES_SENSITIVITY_LEAVES)
     return sorted(values - NON_SENSITIVE)
 
 
@@ -476,12 +484,18 @@ def seed(profile: str, warehouse_id: str, model: list[Program], workers: int) ->
         f"Seeding {len(model)} catalogs, {len(subs)} schemas, {table_count} tables (prefix {CATALOG_PREFIX})"
     )
     ensure_policies(profile, model)
+    ensure_all_types_policies(profile)
 
     sql = DatabricksSql(profile, warehouse_id)
     print("Creating catalogs…")
     for program in model:
         create_catalog(sql, program)
         print(f"  {catalog_name(program)}")
+
+    print(f"Creating all-data-types table in each catalog ({ALL_TYPES_SCHEMA}.{ALL_TYPES_TABLE})…")
+    for program in model:
+        build_all_types(sql, catalog_name(program), program.slug)
+        print(f"  {catalog_name(program)}.{ALL_TYPES_SCHEMA}.{ALL_TYPES_TABLE}")
 
     print(f"Creating schemas and tables ({workers} workers)…")
     failures: list[str] = []

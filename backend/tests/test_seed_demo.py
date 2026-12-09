@@ -50,7 +50,8 @@ def test_tree_has_12_domains_and_112_subdomains(seed: ModuleType) -> None:
 
 def test_access_paths_cover_domains_and_subdomains(seed: ModuleType) -> None:
     paths = seed.access_paths()
-    assert len(paths) == 12 + 112
+    # 12 domains + 112 subdomains + one all_data_types table path per domain (see all-types seed).
+    assert len(paths) == 12 + 112 + 12
     assert "finance" in paths
     assert "finance.budget" in paths
     assert paths == sorted(paths)

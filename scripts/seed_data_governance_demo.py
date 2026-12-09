@@ -38,7 +38,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 CATALOG_PREFIX = "dga_"
 ACCESS_TAG = "access_path"
@@ -165,6 +165,7 @@ def access_paths() -> list[str]:
     """Every domain and domain.subdomain path in the tree."""
     paths = list(ACCESS_TREE)
     paths += [f"{domain}.{sub}" for domain, subs in ACCESS_TREE.items() for sub in subs]
+    paths += [all_types_path(domain) for domain in ACCESS_TREE]
     return sorted(paths)
 
 
@@ -359,6 +360,164 @@ def ensure_tag_policy(profile: str, tag_key: str, description: str, values: list
     print(f"  updated tag policy {tag_key}: {len(current)} → {len(merged)} values")
 
 
+# ---------------------------------------------------------------------------
+# All-data-types masking test table (shared by all three catalog designs).
+#
+# One table per catalog in schema ``all_data_types`` with one column per Spark type that the
+# masking policies must handle. Every column carries a sensitivity leaf and a ``data_type`` tag
+# holding the Spark type family (``geometry`` / ``geography`` drive the geo policies; the rest go
+# through the variant mask). ``state`` carries the row filter so row-level access is covered too.
+# ---------------------------------------------------------------------------
+
+ALL_TYPES_SCHEMA = "all_data_types"
+ALL_TYPES_TABLE = "all_data_types"
+ALL_TYPES_ROWS = 10
+
+
+@dataclass(frozen=True)
+class AllTypeColumn:
+    name: str
+    spark_type: str
+    data_type: str  # value of the data_type tag
+    leaf: str | None  # sensitivity leaf; None for the record id and the row-filter column
+    value: Callable[[int], str]  # SQL literal for row i
+    row_filter: bool = False
+
+    def tags(self, path: str, unit: str) -> dict[str, str]:
+        if self.row_filter:
+            return {"row_filter": f"{unit}.state"}
+        if self.leaf is None:
+            return {"data_type": self.data_type}
+        tags = _sensitive_tags(path, self.leaf)
+        tags["data_type"] = self.data_type
+        return tags
+
+
+def _sql_str(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _wkt_point(i: int) -> str:
+    return _sql_str(f"POINT({-77.0 - i * 0.01:.4f} {38.9 + i * 0.01:.4f})")
+
+
+ALL_TYPES: tuple[AllTypeColumn, ...] = (
+    AllTypeColumn("record_id", "BIGINT", "bigint", None, lambda i: str(i)),
+    AllTypeColumn("full_name", "STRING", "string", "PII.Name", lambda i: _sql_str(_sample("PII.Name", i))),
+    AllTypeColumn("ssn", "STRING", "string", "SPII.SSN", lambda i: _sql_str(_sample("SPII.SSN", i))),
+    AllTypeColumn(
+        "email_list",
+        "ARRAY<STRING>",
+        "array",
+        "PII.Email",
+        lambda i: f"array({_sql_str(_sample('PII.Email', i))}, {_sql_str(f'alt{i:03d}@example.com')})",
+    ),
+    AllTypeColumn(
+        "home_address",
+        "STRUCT<street: STRING, zip: STRING>",
+        "struct",
+        "PII.Address",
+        lambda i: f"named_struct('street', {_sql_str(f'{i} Demo Avenue')}, 'zip', {_sql_str(f'2{i:04d}')})",
+    ),
+    AllTypeColumn(
+        "household_map",
+        "MAP<STRING, INT>",
+        "map",
+        "PII.Demographic",
+        lambda i: f"map('household_size', {i % 6 + 1}, 'children', {i % 3})",
+    ),
+    AllTypeColumn("int_val", "INT", "int", "FIN.Income", lambda i: str(i * 7)),
+    AllTypeColumn("bigint_val", "BIGINT", "bigint", "FIN.Credit", lambda i: str(1_000_000_000 + i)),
+    AllTypeColumn(
+        "decimal_val", "DECIMAL(18,2)", "decimal", "FIN.Award", lambda i: f"CAST({i * 1234.56:.2f} AS DECIMAL(18,2))"
+    ),
+    AllTypeColumn("double_val", "DOUBLE", "double", "FIN.Income", lambda i: f"CAST({i * 1.5} AS DOUBLE)"),
+    AllTypeColumn("float_val", "FLOAT", "float", "FIN.Credit", lambda i: f"CAST({i * 0.25} AS FLOAT)"),
+    AllTypeColumn(
+        "boolean_val", "BOOLEAN", "boolean", "SPII.Protected", lambda i: "true" if i % 2 == 0 else "false"
+    ),
+    AllTypeColumn("date_val", "DATE", "date", "SPII.DOB", lambda i: f"DATE '1980-01-{i:02d}'"),
+    AllTypeColumn(
+        "timestamp_val", "TIMESTAMP", "timestamp", "SEC.Systems", lambda i: f"TIMESTAMP '2026-01-{i:02d} 09:30:00'"
+    ),
+    AllTypeColumn(
+        "timestamp_ntz_val",
+        "TIMESTAMP_NTZ",
+        "timestamp_ntz",
+        "SEC.Systems",
+        lambda i: f"TIMESTAMP_NTZ '2026-01-{i:02d} 09:30:00'",
+    ),
+    AllTypeColumn(
+        "binary_val", "BINARY", "binary", "SPII.Biometric", lambda i: f"CAST({_sql_str(f'bio-{i:04d}')} AS BINARY)"
+    ),
+    AllTypeColumn(
+        "geometry_val",
+        "GEOMETRY(4326)",
+        "geometry",
+        "PII.Geo",
+        lambda i: f"ST_GeomFromText({_wkt_point(i)}, 4326)",
+    ),
+    AllTypeColumn(
+        "geography_val",
+        "GEOGRAPHY(4326)",
+        "geography",
+        "PII.Geo",
+        lambda i: f"ST_GeogFromText({_wkt_point(i)})",
+    ),
+    AllTypeColumn(
+        "state",
+        "STRING",
+        "string",
+        None,
+        lambda i: _sql_str(STATES[(i - 1) % len(STATES)]),
+        row_filter=True,
+    ),
+)
+
+ALL_TYPES_SENSITIVITY_LEAVES: tuple[str, ...] = tuple(sorted({c.leaf for c in ALL_TYPES if c.leaf}))
+ALL_TYPES_DATA_TYPES: tuple[str, ...] = tuple(sorted({c.data_type for c in ALL_TYPES}))
+
+
+def all_types_path(unit: str) -> str:
+    """Access path for the all-data-types schema under a unit (domain, program or enterprise unit)."""
+    return f"{unit}.{ALL_TYPES_SCHEMA}"
+
+
+def build_all_types(sql: DatabricksSql, catalog: str, unit: str) -> None:
+    """Create the all-data-types schema and table in ``catalog``, load rows, tag everything. Idempotent."""
+    path = all_types_path(unit)
+    schema = f"`{catalog}`.`{ALL_TYPES_SCHEMA}`"
+    fqn = f"{schema}.`{ALL_TYPES_TABLE}`"
+    sql.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+    sql.execute(f"ALTER SCHEMA {schema} SET TAGS ({tag_clause({ACCESS_TAG: path, REVIEW_TAG: REVIEW_VALUE})})")
+    columns_sql = ", ".join(f"`{c.name}` {c.spark_type}" for c in ALL_TYPES)
+    sql.execute(
+        f"CREATE TABLE IF NOT EXISTS {fqn} ({columns_sql}) "
+        "COMMENT 'One column per Spark type for column-mask testing'"
+    )
+    count_rows = sql.execute(f"SELECT COUNT(*) FROM {fqn}")
+    if int((count_rows[0][0] if count_rows else 0) or 0) == 0:
+        rows = ", ".join(
+            "(" + ", ".join(c.value(i) for c in ALL_TYPES) + ")" for i in range(1, ALL_TYPES_ROWS + 1)
+        )
+        sql.execute(f"INSERT INTO {fqn} VALUES {rows}")
+    sql.execute(f"ALTER TABLE {fqn} SET TAGS ({tag_clause({ACCESS_TAG: path, REVIEW_TAG: REVIEW_VALUE})})")
+    for column in ALL_TYPES:
+        sql.execute(
+            f"ALTER TABLE {fqn} ALTER COLUMN `{column.name}` SET TAGS ({tag_clause(column.tags(path, unit))})"
+        )
+
+
+def ensure_all_types_policies(profile: str) -> None:
+    """Make sure the data_type tag policy has every value the all-data-types table uses."""
+    ensure_tag_policy(
+        profile,
+        "data_type",
+        "Spark type family for column masks (geometry and geography drive the geo policies)",
+        list(ALL_TYPES_DATA_TYPES),
+    )
+
+
 def ensure_policies(profile: str) -> None:
     print("Ensuring governed tag policies…")
     ensure_tag_policy(
@@ -431,12 +590,18 @@ def seed(profile: str, warehouse_id: str, domains: list[str], workers: int) -> N
         f"{len(subs) * 2} tables (prefix {CATALOG_PREFIX})"
     )
     ensure_policies(profile)
+    ensure_all_types_policies(profile)
 
     sql = DatabricksSql(profile, warehouse_id)
     print("Creating catalogs…")
     for domain in domains:
         create_catalog(sql, domain)
         print(f"  {catalog_name(domain)}")
+
+    print(f"Creating all-data-types table in each catalog ({ALL_TYPES_SCHEMA}.{ALL_TYPES_TABLE})…")
+    for domain in domains:
+        build_all_types(sql, catalog_name(domain), domain)
+        print(f"  {catalog_name(domain)}.{ALL_TYPES_SCHEMA}.{ALL_TYPES_TABLE}")
 
     print(f"Creating schemas and tables ({workers} workers)…")
     failures: list[str] = []
