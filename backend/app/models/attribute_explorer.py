@@ -129,3 +129,50 @@ class AttributeExplorerResult(ApiModel):
     principals: list[AttributePrincipalSummary] = Field(default_factory=list)
     tables: list[UnlockedTable] = Field(default_factory=list)
     note: str | None = None
+
+
+class GroupMembersRequest(ApiModel):
+    """Body for inspecting members of an account group from Attribute Explorer.
+
+    Attributes:
+        group_name: Account group display name to inspect.
+        attribute_key: Optional attribute key for approver authorization.
+        attribute_value: Optional attribute value for approver authorization.
+        max_depth: Maximum nested-group depth to traverse.
+    """
+
+    group_name: str = Field(min_length=1)
+    attribute_key: str | None = None
+    attribute_value: str = ""
+    max_depth: int = Field(default=5, ge=1, le=10)
+
+
+class GroupDirectMember(ApiModel):
+    """One direct member (user, service principal, or child group) of a group."""
+
+    id: str
+    display_name: str
+    principal_name: str
+    kind: PrincipalKind
+
+
+class EffectiveGroupMember(ApiModel):
+    """One resolved user or service principal who inherits membership in a group."""
+
+    id: str
+    display_name: str
+    principal_name: str
+    kind: PrincipalKind
+    via_paths: list[list[str]] = Field(default_factory=list)
+
+
+class GroupMembersResult(ApiModel):
+    """Direct and effective (nested-expanded) members of an account group."""
+
+    group_name: str
+    found: bool
+    direct_members: list[GroupDirectMember] = Field(default_factory=list)
+    effective_members: list[EffectiveGroupMember] = Field(default_factory=list)
+    max_depth_reached: bool = False
+    cycles_detected: list[str] = Field(default_factory=list)
+    truncated: bool = False

@@ -18,6 +18,8 @@ import type {
   ApiReference,
   AppInfo,
   AttributeExplorerResult,
+  GroupMembersRequest,
+  GroupMembersResult,
   DataAccessReadiness,
   DataAccessRun,
   DataAccessAnalytics,
@@ -488,6 +490,13 @@ export class AttributeExplorerApi {
    */
   analyze(body: AnalyzeAttributeRequest): Promise<AttributeExplorerResult> {
     return this.http.post<AttributeExplorerResult>("/attribute-explorer/analyze", body);
+  }
+
+  /**
+   * `POST /attribute-explorer/group-members` — inspect direct and nested members of a group.
+   */
+  groupMembers(body: GroupMembersRequest): Promise<GroupMembersResult> {
+    return this.http.post<GroupMembersResult>("/attribute-explorer/group-members", body);
   }
 }
 

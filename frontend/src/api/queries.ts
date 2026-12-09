@@ -738,6 +738,28 @@ export function useAnalyzeAttribute() {
 }
 
 /**
+ * Inspect direct and nested-expanded members of one Account SCIM group.
+ */
+export function useGroupMembers(
+  groupName: string | null,
+  scope?: { attributeKey?: string | null; attributeValue?: string },
+) {
+  const api = useApi();
+  const trimmed = groupName?.trim() ?? "";
+  return useQuery({
+    queryKey: ["attribute-explorer", "group-members", trimmed, scope?.attributeKey ?? "", scope?.attributeValue ?? ""],
+    enabled: Boolean(trimmed),
+    staleTime: 30_000,
+    queryFn: () =>
+      api.attributeExplorer.groupMembers({
+        groupName: trimmed,
+        attributeKey: scope?.attributeKey ?? undefined,
+        attributeValue: scope?.attributeValue ?? "",
+      }),
+  });
+}
+
+/**
  * Searches workspace users/groups for the principal picker (`GET /directory/principals`).
  *
  * @remarks Disabled until the query has at least 2 characters. Stale after 30 seconds.

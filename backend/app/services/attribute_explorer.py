@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from backend.app.clients.workspace import WorkspaceClientFactory
 from backend.app.clients.sql import SqlExecutor
 from backend.app.core.errors import ForbiddenError, InvalidRequestError, NotFoundError
 from backend.app.models.access_request import SENSITIVITY_ATTRIBUTE_KEY
@@ -14,6 +15,8 @@ from backend.app.models.attribute_explorer import (
     AttributeHolder,
     AttributeHolderMatch,
     AttributePrincipalSummary,
+    GroupMembersRequest,
+    GroupMembersResult,
     UnlockedTable,
 )
 from backend.app.models.data_access import DataAccessSettings
@@ -24,6 +27,7 @@ from backend.app.repositories.base import StorageProvider
 from backend.app.services.access_requests import AccessRequestService
 from backend.app.services.data_access import DataAccessService
 from backend.app.services.data_access_planner import group_name, parent_value
+from backend.app.services.group_membership import inspect_group_members
 from backend.app.services.identity_attributes import IdentityAttributeService
 from backend.app.services.row_filters import RowFilterService
 
@@ -52,6 +56,7 @@ class AttributeExplorerService:
         data_access: DataAccessService,
         sql: SqlExecutor,
         row_filters: RowFilterService,
+        workspace: WorkspaceClientFactory | None = None,
     ) -> None:
         self._storage = storage
         self._identity = identity
@@ -59,6 +64,27 @@ class AttributeExplorerService:
         self._data_access = data_access
         self._sql = sql
         self._row_filters = row_filters
+        self._workspace = workspace
+
+    def group_members(self, body: GroupMembersRequest, actor: CurrentUser) -> GroupMembersResult:
+        """Return direct and nested-expanded members for one account group.
+
+        Admins may inspect any group; path-scoped approvers must supply an attribute
+        key/value they are authorized to decide.
+        """
+        name = body.group_name.strip()
+        if not name:
+            raise InvalidRequestError("group_name is required")
+        if not actor.is_admin:
+            key = (body.attribute_key or "").strip()
+            value = (body.attribute_value or "").strip()
+            if not key or not self._access._can_decide_for(  # noqa: SLF001
+                actor, value or key, attribute_key=key
+            ):
+                raise ForbiddenError("You are not authorized to inspect this group")
+        if self._workspace is None:
+            return GroupMembersResult(group_name=name, found=False)
+        return inspect_group_members(self._workspace.admin(), name, max_depth=body.max_depth)
 
     def analyze(self, body: AnalyzeAttributeRequest, actor: CurrentUser) -> AttributeExplorerResult:
         """Return holders and affected resources for one attribute path.

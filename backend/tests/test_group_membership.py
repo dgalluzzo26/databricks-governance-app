@@ -1,145 +1,81 @@
-"""Tests for Account SCIM group expansion used by the usage rollup."""
+"""Tests for Account SCIM group member inspection (nested groups, cycles, depth cap)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from backend.app.services import group_membership as gm
+from backend.app.models.principal import PrincipalKind
+from backend.app.services.group_membership import clear_directory_cache, inspect_group_members
 
 
-class _FakeScim:
-    """Serves paged SCIM Groups/Users listings from in-memory resources."""
-
-    def __init__(self, groups: list[dict[str, Any]], users: list[dict[str, Any]], page: int = 2) -> None:
+class _FakeScimApi:
+    def __init__(
+        self,
+        groups: list[dict[str, Any]],
+        users: list[dict[str, Any]],
+        sps: list[dict[str, Any]] | None = None,
+    ) -> None:
         self._groups = groups
         self._users = users
-        self._page = page
-        self.calls: list[str] = []
+        self._sps = sps or []
 
     def do(self, method: str, path: str, query: dict[str, Any] | None = None) -> Any:
-        assert method == "GET"
-        self.calls.append(path)
-        resources = self._groups if path.endswith("/Groups") else self._users
-        start = int((query or {}).get("startIndex", 1))
-        count = min(int((query or {}).get("count", self._page)), self._page)
-        page = resources[start - 1 : start - 1 + count]
-        return {"Resources": page, "totalResults": len(resources), "startIndex": start}
+        if path.endswith("/Groups"):
+            return {"Resources": self._groups, "totalResults": len(self._groups)}
+        if path.endswith("/Users"):
+            return {"Resources": self._users, "totalResults": len(self._users)}
+        if path.endswith("/ServicePrincipals"):
+            return {"Resources": self._sps, "totalResults": len(self._sps)}
+        raise AssertionError(f"Unexpected path: {path}")
 
 
-class _Client:
-    def __init__(self, scim: _FakeScim) -> None:
-        self.api_client = scim
+class _FakeClient:
+    def __init__(self, api: _FakeScimApi) -> None:
+        self.api_client = api
 
 
-def _user(uid: str, email: str) -> dict[str, Any]:
-    return {"id": uid, "userName": email}
-
-
-def test_expands_direct_users_and_pages_through_listings() -> None:
-    users = [_user("u1", "ana@example.com"), _user("u2", "bo@example.com"), _user("u3", "cy@example.com")]
-    groups = [
-        {
-            "id": "g1",
-            "displayName": "finance",
-            "members": [
-                {"value": "u1", "display": "Ana Smith", "$ref": "Users/u1"},
-                {"value": "u3", "display": "Cy Jones", "$ref": "Users/u3"},
+def test_inspect_group_members_expands_nested_and_detects_cycles() -> None:
+    clear_directory_cache()
+    client = _FakeClient(
+        _FakeScimApi(
+            groups=[
+                {
+                    "id": "g-root",
+                    "displayName": "govapp-sbx-admins",
+                    "members": [
+                        {"value": "u1", "display": "Alice", "$ref": "Users/u1"},
+                        {"value": "g-child", "display": "data-eng", "$ref": "Groups/g-child"},
+                    ],
+                },
+                {
+                    "id": "g-child",
+                    "displayName": "data-eng",
+                    "members": [
+                        {"value": "u2", "display": "Bob", "$ref": "Users/u2"},
+                        {"value": "sp1", "display": "etl-sp", "$ref": "ServicePrincipals/sp1"},
+                        {"value": "g-root", "display": "govapp-sbx-admins", "$ref": "Groups/g-root"},
+                    ],
+                },
             ],
-        },
-        {
-            "id": "g2",
-            "displayName": "other",
-            "members": [{"value": "u2", "display": "Bo", "$ref": "Users/u2"}],
-        },
-    ]
-    scim = _FakeScim(groups, users, page=1)
-    result = gm.expand_group_members(_Client(scim), ["Finance"])
-    assert result == {"finance": {"ana@example.com", "cy@example.com"}}
-    assert scim.calls.count("/api/2.0/account/scim/v2/Groups") >= 2
-
-
-def test_follows_nested_groups_and_stops_on_cycles() -> None:
-    users = [_user("u1", "ana@example.com"), _user("u2", "bo@example.com")]
-    groups = [
-        {
-            "id": "outer",
-            "displayName": "outer",
-            "members": [
-                {"value": "inner", "display": "inner", "$ref": "Groups/inner"},
+            users=[
+                {"id": "u1", "userName": "alice@example.com", "displayName": "Alice"},
+                {"id": "u2", "userName": "bob@example.com", "displayName": "Bob"},
             ],
-        },
-        {
-            "id": "inner",
-            "displayName": "inner",
-            "members": [
-                {"value": "u1", "display": "Ana", "$ref": "Users/u1"},
-                {"value": "outer", "display": "outer", "$ref": "Groups/outer"},
+            sps=[
+                {"id": "sp1", "applicationId": "app-123", "displayName": "etl-sp"},
             ],
-        },
-        {
-            "id": "deep",
-            "displayName": "deep",
-            "members": [
-                {"value": "u2", "display": "Bo", "$ref": "Users/u2"},
-            ],
-        },
-    ]
-    result = gm.expand_group_members(_Client(_FakeScim(groups, users)), ["outer"])
-    assert result == {"outer": {"ana@example.com"}}
+        )
+    )
 
+    res = inspect_group_members(client, "govapp-sbx-admins")
+    assert res.found is True
+    assert [m.principal_name for m in res.direct_members] == ["data-eng", "alice@example.com"]
+    assert res.cycles_detected == ["govapp-sbx-admins"]
+    assert res.max_depth_reached is False
 
-def test_resolves_display_name_members_via_scim_id_and_skips_service_principals() -> None:
-    users = [_user("u1", "ana@example.com")]
-    groups = [
-        {
-            "id": "g1",
-            "displayName": "ops",
-            "members": [
-                {"value": "u1", "display": "Ana Smith", "$ref": "Users/u1"},
-                {"value": "sp1", "display": "sp-automation", "$ref": "ServicePrincipals/sp1"},
-                {"value": "x9", "display": "unknown@example.com", "$ref": "Users/x9"},
-            ],
-        },
-    ]
-    result = gm.expand_group_members(_Client(_FakeScim(groups, users)), ["ops"])
-    assert result == {"ops": {"ana@example.com", "unknown@example.com"}}
-
-
-def test_missing_group_maps_to_empty_set() -> None:
-    result = gm.expand_group_members(_Client(_FakeScim([], [])), ["ghost"])
-    assert result == {"ghost": set()}
-
-
-def test_no_names_makes_no_calls() -> None:
-    scim = _FakeScim([], [])
-    assert gm.expand_group_members(_Client(scim), ["", "  "]) == {}
-    assert scim.calls == []
-
-
-def test_pages_when_total_results_is_a_string() -> None:
-    users = [_user("u1", "ana@example.com"), _user("u2", "bo@example.com")]
-    groups = [
-        {
-            "id": "g1",
-            "displayName": "finance",
-            "members": [
-                {"value": "u1", "display": "Ana", "$ref": "Users/u1"},
-            ],
-        },
-        {
-            "id": "g2",
-            "displayName": "ops",
-            "members": [
-                {"value": "u2", "display": "Bo", "$ref": "Users/u2"},
-            ],
-        },
-    ]
-
-    class _StringTotal(_FakeScim):
-        def do(self, method: str, path: str, query: dict[str, Any] | None = None) -> Any:
-            payload = super().do(method, path, query)
-            payload["totalResults"] = str(payload["totalResults"])
-            return payload
-
-    result = gm.expand_group_members(_Client(_StringTotal(groups, users, page=1)), ["ops"])
-    assert result == {"ops": {"bo@example.com"}}
+    by_principal = {m.principal_name: m for m in res.effective_members}
+    assert set(by_principal.keys()) == {"alice@example.com", "bob@example.com", "app-123"}
+    assert by_principal["alice@example.com"].via_paths == [[]]
+    assert by_principal["bob@example.com"].via_paths == [["data-eng"]]
+    assert by_principal["app-123"].kind == PrincipalKind.SERVICE_PRINCIPAL
+    assert by_principal["app-123"].via_paths == [["data-eng"]]

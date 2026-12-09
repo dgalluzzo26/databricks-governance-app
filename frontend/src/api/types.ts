@@ -1111,6 +1111,38 @@ export interface AttributeExplorerResult {
   note: string | null;
 }
 
+export interface GroupMembersRequest {
+  groupName: string;
+  attributeKey?: string | null;
+  attributeValue?: string;
+  maxDepth?: number;
+}
+
+export interface GroupDirectMember {
+  id: string;
+  displayName: string;
+  principalName: string;
+  kind: PrincipalKind;
+}
+
+export interface EffectiveGroupMember {
+  id: string;
+  displayName: string;
+  principalName: string;
+  kind: PrincipalKind;
+  viaPaths: string[][];
+}
+
+export interface GroupMembersResult {
+  groupName: string;
+  found: boolean;
+  directMembers: GroupDirectMember[];
+  effectiveMembers: EffectiveGroupMember[];
+  maxDepthReached: boolean;
+  cyclesDetected: string[];
+  truncated: boolean;
+}
+
 /** One of the caller's groups on Identity → My access. */
 export interface MyAccessGroup {
   name: string;

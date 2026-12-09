@@ -9,13 +9,17 @@ workspace SCIM, where an identity-federated account group keeps its account id.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
+
+from backend.app.services.data_access_profile import Progress, timed_call
 
 logger = logging.getLogger(__name__)
 
 _ASSIGNMENTS = "/api/2.0/preview/permissionassignments"
 _WORKSPACE_GROUPS = "/api/2.0/preview/scim/v2/Groups"
 _PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+DEFAULT_CONCURRENCY = 8
 
 
 class WorkspaceGroupAccess:
@@ -31,7 +35,8 @@ class WorkspaceGroupAccess:
 
     def assigned_principal_ids(self) -> set[str]:
         """Principal ids already assigned to the workspace."""
-        payload = self._api_client().do("GET", _ASSIGNMENTS)
+        with timed_call("workspace_access.list_assignments"):
+            payload = self._api_client().do("GET", _ASSIGNMENTS)
         items = payload.get("permission_assignments") if isinstance(payload, dict) else None
         return {
             str((item.get("principal") or {}).get("principal_id"))
@@ -44,9 +49,10 @@ class WorkspaceGroupAccess:
         out: dict[str, set[str]] = {}
         if not group_ids:
             return out
-        payload = self._api_client().do(
-            "GET", _WORKSPACE_GROUPS, query={"attributes": "id,entitlements", "count": 10000}
-        )
+        with timed_call("workspace_access.list_entitlements"):
+            payload = self._api_client().do(
+                "GET", _WORKSPACE_GROUPS, query={"attributes": "id,entitlements", "count": 10000}
+            )
         for group in (payload.get("Resources") if isinstance(payload, dict) else None) or []:
             gid = str(group.get("id") or "")
             if gid in group_ids:
@@ -60,6 +66,7 @@ class WorkspaceGroupAccess:
         errors: list[str],
         *,
         assigned: set[str] | None = None,
+        concurrency: int = DEFAULT_CONCURRENCY,
     ) -> int:
         """Assign each group to the workspace and add any missing entitlements.
 
@@ -68,6 +75,7 @@ class WorkspaceGroupAccess:
             entitlements: Entitlements every group must hold; empty skips the step.
             errors: Failure messages are appended here.
             assigned: Pre-loaded assigned principal ids; loaded when None.
+            concurrency: Max parallel workspace API requests (clamped to >= 1).
 
         Returns:
             Number of groups changed (assigned or given entitlements).
@@ -81,41 +89,85 @@ class WorkspaceGroupAccess:
             return 0
         changed = 0
         api = self._api_client()
-        for name, gid in sorted(group_ids.items()):
-            if gid in current:
-                continue
-            try:
-                api.do("PUT", f"{_ASSIGNMENTS}/principals/{gid}", body={"permissions": ["USER"]})
-                current.add(gid)
-                changed += 1
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"assign {name} to workspace: {exc}")
+        max_workers = max(1, concurrency)
+
+        to_assign = [(name, gid) for name, gid in sorted(group_ids.items()) if gid not in current]
+        if to_assign:
+            progress = Progress("workspace_access.assign", len(to_assign))
+
+            def _assign_one(name: str, gid: str) -> tuple[str, str, Exception | None]:
+                try:
+                    with timed_call("workspace_access.assign_group"):
+                        api.do("PUT", f"{_ASSIGNMENTS}/principals/{gid}", body={"permissions": ["USER"]})
+                    return name, gid, None
+                except Exception as exc:  # noqa: BLE001
+                    return name, gid, exc
+
+            with ThreadPoolExecutor(
+                max_workers=min(max_workers, len(to_assign)),
+                thread_name_prefix="ws-assign",
+            ) as pool:
+                futures = [pool.submit(_assign_one, name, gid) for name, gid in to_assign]
+                for future in as_completed(futures):
+                    name, gid, exc = future.result()
+                    if exc is None:
+                        current.add(gid)
+                        changed += 1
+                    else:
+                        errors.append(f"assign {name} to workspace: {exc}")
+                    progress.tick()
+
         try:
             held = self.group_entitlements(set(group_ids.values()))
         except Exception as exc:  # noqa: BLE001
             errors.append(f"read group entitlements: {exc}")
             return changed
+
         wanted = set(entitlements)
-        for name, gid in sorted(group_ids.items()):
-            if gid not in current:
-                continue
-            missing = sorted(wanted - held.get(gid, set()))
-            if not missing:
-                continue
-            try:
-                api.do(
-                    "PATCH",
-                    f"{_WORKSPACE_GROUPS}/{gid}",
-                    body={
-                        "schemas": [_PATCH_SCHEMA],
-                        "Operations": [
-                            {"op": "add", "path": "entitlements", "value": [{"value": e} for e in missing]}
-                        ],
-                    },
-                )
-                changed += 1
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"add entitlements to {name}: {exc}")
+        to_patch = [
+            (name, gid, missing)
+            for name, gid in sorted(group_ids.items())
+            if gid in current
+            for missing in (sorted(wanted - held.get(gid, set())),)
+            if missing
+        ]
+        if to_patch:
+            progress = Progress("workspace_access.entitlements", len(to_patch))
+
+            def _patch_one(name: str, gid: str, missing: list[str]) -> tuple[str, Exception | None]:
+                try:
+                    with timed_call("workspace_access.patch_entitlements"):
+                        api.do(
+                            "PATCH",
+                            f"{_WORKSPACE_GROUPS}/{gid}",
+                            body={
+                                "schemas": [_PATCH_SCHEMA],
+                                "Operations": [
+                                    {
+                                        "op": "add",
+                                        "path": "entitlements",
+                                        "value": [{"value": e} for e in missing],
+                                    }
+                                ],
+                            },
+                        )
+                    return name, None
+                except Exception as exc:  # noqa: BLE001
+                    return name, exc
+
+            with ThreadPoolExecutor(
+                max_workers=min(max_workers, len(to_patch)),
+                thread_name_prefix="ws-entitle",
+            ) as pool:
+                futures = [pool.submit(_patch_one, name, gid, missing) for name, gid, missing in to_patch]
+                for future in as_completed(futures):
+                    name, exc = future.result()
+                    if exc is None:
+                        changed += 1
+                    else:
+                        errors.append(f"add entitlements to {name}: {exc}")
+                    progress.tick()
+
         if changed:
             logger.info("Workspace access: %d managed group(s) assigned or entitled", changed)
         return changed

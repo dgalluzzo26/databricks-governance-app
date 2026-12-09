@@ -28,6 +28,7 @@ import { DataTableHead } from "@/components/ui/DataTableHead";
 import { useTableView, type TableColumn } from "@/hooks/useTableView";
 import styles from "../identity/IdentityPage.module.css";
 import { isDataAccessDefinition } from "../identity/definitionRules";
+import { GroupMembersDrawer } from "./GroupMembersDrawer";
 
 /**
  * Classify a definition for the attribute picker.
@@ -248,6 +249,7 @@ function ResultPanel({
 }) {
   const revoke = useRevokeAttribute();
   const isRowOverview = result.kind === "row_filter" && result.attributeValue === "*";
+  const [inspectGroup, setInspectGroup] = useState<string | null>(null);
   const title = isRowOverview
     ? `${result.attributeKey} — all principals`
     : `${result.attributeKey} = ${result.attributeValue}`;
@@ -277,6 +279,7 @@ function ResultPanel({
         <PrincipalsTable
           principals={result.principals}
           resetKey={`${result.attributeKey}:${result.attributeValue}`}
+          onInspectGroup={setInspectGroup}
         />
       ) : (
         <HoldersTable
@@ -287,6 +290,7 @@ function ResultPanel({
           onRevoke={(assignmentId) =>
             void revoke.mutateAsync(assignmentId).then(() => onRevoked(assignmentId))
           }
+          onInspectGroup={setInspectGroup}
         />
       )}
 
@@ -297,6 +301,13 @@ function ResultPanel({
           resetKey={`${result.attributeKey}:${result.attributeValue}:${result.kind}`}
         />
       )}
+
+      <GroupMembersDrawer
+        groupName={inspectGroup}
+        attributeKey={result.attributeKey}
+        attributeValue={result.attributeValue === "*" ? "" : result.attributeValue}
+        onClose={() => setInspectGroup(null)}
+      />
     </div>
   );
 }
@@ -310,12 +321,14 @@ function HoldersTable({
   revokePending,
   revokeError,
   onRevoke,
+  onInspectGroup,
 }: {
   holders: AttributeHolder[];
   resetKey: string;
   revokePending: boolean;
   revokeError: Error | null;
   onRevoke: (assignmentId: string) => void;
+  onInspectGroup: (groupName: string) => void;
 }) {
   const holderColumns: TableColumn<AttributeHolder>[] = [
     {
@@ -357,16 +370,28 @@ function HoldersTable({
                       {item.expiresAt ? new Date(item.expiresAt).toLocaleString() : "—"}
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className={`${styles.button} ${styles.buttonDanger}`}
-                        disabled={revokePending}
-                        aria-busy={revokePending}
-                        aria-label={`Revoke ${item.attributeValue} from ${item.principalName}`}
-                        onClick={() => onRevoke(item.assignmentId)}
-                      >
-                        {revokePending ? "Revoking…" : "Revoke"}
-                      </button>
+                      <div className={styles.buttonRow}>
+                        {item.principalType === "GROUP" && (
+                          <button
+                            type="button"
+                            className={styles.button}
+                            aria-label={`View members of ${item.principalName}`}
+                            onClick={() => onInspectGroup(item.principalName)}
+                          >
+                            Members
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={`${styles.button} ${styles.buttonDanger}`}
+                          disabled={revokePending}
+                          aria-busy={revokePending}
+                          aria-label={`Revoke ${item.attributeValue} from ${item.principalName}`}
+                          onClick={() => onRevoke(item.assignmentId)}
+                        >
+                          {revokePending ? "Revoking…" : "Revoke"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -393,9 +418,11 @@ function HoldersTable({
 function PrincipalsTable({
   principals,
   resetKey,
+  onInspectGroup,
 }: {
   principals: AttributePrincipalSummary[];
   resetKey: string;
+  onInspectGroup: (groupName: string) => void;
 }) {
   const principalColumns: TableColumn<AttributePrincipalSummary>[] = [
     {
@@ -407,6 +434,7 @@ function PrincipalsTable({
     { key: "type", label: "Type", value: (item) => item.principalType },
     { key: "values", label: "Values", value: (item) => item.values.join(", ") },
     { key: "expires", label: "Expires (soonest)", value: (item) => item.expiresAt, filterText: (item) => formatExpiry(item.expiresAt) },
+    { key: "actions", label: "Actions" },
   ];
   const pager = useTableView(principals, principalColumns, { resetKey });
   return (
@@ -436,6 +464,20 @@ function PrincipalsTable({
                     </td>
                     <td className={styles.muted}>
                       {item.expiresAt ? new Date(item.expiresAt).toLocaleString() : "—"}
+                    </td>
+                    <td>
+                      {item.principalType === "GROUP" ? (
+                        <button
+                          type="button"
+                          className={styles.button}
+                          aria-label={`View members of ${item.principalName}`}
+                          onClick={() => onInspectGroup(item.principalName)}
+                        >
+                          Members
+                        </button>
+                      ) : (
+                        <span className={styles.muted}>—</span>
+                      )}
                     </td>
                   </tr>
                 ))}

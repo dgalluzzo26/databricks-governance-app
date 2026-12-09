@@ -6,7 +6,12 @@ from fastapi import APIRouter
 
 from backend.app.api.deps import Container, User
 from backend.app.core.errors import ForbiddenError
-from backend.app.models.attribute_explorer import AnalyzeAttributeRequest, AttributeExplorerResult
+from backend.app.models.attribute_explorer import (
+    AnalyzeAttributeRequest,
+    AttributeExplorerResult,
+    GroupMembersRequest,
+    GroupMembersResult,
+)
 
 router = APIRouter(prefix="/attribute-explorer", tags=["attribute-explorer"])
 
@@ -32,3 +37,13 @@ def analyze_attribute(
     if not (user.is_admin or user.is_approver):
         raise ForbiddenError("Attribute Explorer is limited to admins and approvers")
     return container.attribute_explorer.analyze(body, user)
+
+
+@router.post("/group-members", response_model=GroupMembersResult)
+def inspect_group(
+    body: GroupMembersRequest, user: User, container: Container
+) -> GroupMembersResult:
+    """Return direct and effective (nested-expanded) members for one account group."""
+    if not (user.is_admin or user.is_approver):
+        raise ForbiddenError("Attribute Explorer is limited to admins and approvers")
+    return container.attribute_explorer.group_members(body, user)
