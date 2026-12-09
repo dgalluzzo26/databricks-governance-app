@@ -49,7 +49,11 @@ from backend.app.services.tasks import step, task_summary
 logger = logging.getLogger(__name__)
 
 _POLICY_NAME = re.compile(r"^[A-Za-z0-9_]+$")
-_MATCHED_DIMENSION = re.compile(r"has_tag_value\(\s*'[^']*'\s*,\s*'([^']*)'\s*\)")
+
+
+def _has_generic_tag_match(match_columns: str, tag_key: str) -> bool:
+    """Return True when ``match_columns`` uses ``has_tag('<tag_key>')``."""
+    return bool(re.search(rf"has_tag\(\s*'{re.escape(tag_key)}'\s*\)", match_columns))
 
 
 def _is_missing_tag_value_error(exc: Exception) -> bool:
@@ -127,9 +131,7 @@ def build_policy_sql(
     """
     from backend.app.services.catalog_enrollment import enrollment_when_clause
 
-    match = "\n  OR ".join(
-        f"has_tag_value({string_literal(tag_key)}, {string_literal(dim)})" for dim in dimensions
-    )
+    match = f"has_tag({string_literal(tag_key)})"
     except_clause = (
         "\nEXCEPT " + ", ".join(f"`{p.replace('`', '')}`" for p in except_principals)
         if except_principals
@@ -137,7 +139,7 @@ def build_policy_sql(
     )
     when_clause = enrollment_when_clause(enrollment_tag_key, enrollment_tag_value)
     return f"""CREATE OR REPLACE POLICY {policy_name} ON METASTORE
-COMMENT 'App-managed row filter over {tag_key} dimensions: {", ".join(dimensions)}'
+COMMENT 'App-managed row filter over any {tag_key}-tagged column in enrolled catalogs'
 ROW FILTER {function_name}
 TO `account users`{except_clause}
 FOR TABLES
@@ -378,13 +380,12 @@ class RowFilterService:
         )
         match = str(rows[0].get("match_columns") or "") if rows else None
         except_principals = _parse_list(rows[0].get("except_principals")) if rows else []
-        matched = set(_MATCHED_DIMENSION.findall(match or ""))
         missing_tag = [d for d in dims if d not in tag_values]
         # With no dimensions the policy must be absent; EXCEPT principals only matter when it exists.
         in_sync = (
             not missing_tag
             and (bool(rows) if dims else not rows)
-            and matched == set(dims)
+            and (not dims or _has_generic_tag_match(match or "", self.tag_key))
             and (not rows or set(self._except_principals()) <= set(except_principals))
         )
         return RowFilterPackStatus(

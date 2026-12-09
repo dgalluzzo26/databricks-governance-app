@@ -199,7 +199,7 @@ def test_upsert_dimension_regenerates_policy(container) -> None:  # noqa: ANN001
     assert dim.access_path == "finance"
     assert dim.allowed_value_count == 2
     policy = next(s for s in sql.executed if "CREATE OR REPLACE POLICY" in s)
-    assert "has_tag_value('row_filter', 'finance.state')" in policy
+    assert "has_tag('row_filter')" in policy
     assert "WHEN has_tag_value('data_access_controlled', 'true')" in policy
     assert "EXCEPT `app-sp-id`, `admin-sp-id`" in policy
     assert "geo_region" not in policy
@@ -237,14 +237,15 @@ def test_upsert_dimension_retries_policy_when_tag_value_is_missing(
     )
     assert dim.key == "finance.state"
     assert attempts["n"] == 2
-    assert "finance.state" in sql.executed[-1]
+    assert "has_tag('row_filter')" in sql.executed[-1]
 
 
 def test_policy_sql_matches_every_dimension() -> None:
     text = build_policy_sql(
         "rf_by_dimension", "`c`.`s`.`has_row_access`", "row_filter", ["state", "region"], []
     )
-    assert "has_tag_value('row_filter', 'state')\n  OR has_tag_value('row_filter', 'region')" in text
+    assert "has_tag('row_filter')" in text
+    assert "has_tag_value('row_filter'" not in text
     assert "WHEN has_tag_value('data_access_controlled', 'true')" in text
     assert "EXCEPT" not in text
     assert "USING COLUMNS (c, get_column_tag_value(c, 'row_filter'))" in text
