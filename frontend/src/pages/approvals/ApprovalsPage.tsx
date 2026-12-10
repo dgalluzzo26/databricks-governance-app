@@ -46,7 +46,7 @@ export function ApprovalsPage() {
     <div className={styles.stack}>
       <PageHeader
         title="Approvals"
-        description="Pending sensitivity, data-access, and row-filter requests plus sensitivity assignments expiring within 30 days."
+        description="Pending sensitivity, data-access, and row-filter requests plus any assignment expiring within 30 days."
       />
       <Card title="Inbox" actions={data ? <Badge>{data.total}</Badge> : null}>
         <p className={styles.muted}>

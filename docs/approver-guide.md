@@ -70,7 +70,9 @@ without granting anything.
 
 ### Renew expiring access
 
-**RENEWAL** cards list sensitivity access in your categories that expires within 30 days.
+**RENEWAL** cards list access in your categories that expires within 30 days, for any attribute kind:
+sensitivity, data access, or row-filter. Each card shows the attribute and value, for example
+`data_access=finance`.
 
 - **Renew** extends the access to the **Approve until** date.
 - **Dismiss** hides the card for the current expiry date. The access still expires on schedule;

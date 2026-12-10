@@ -245,6 +245,79 @@ def test_renewal_inbox_window(container) -> None:  # noqa: ANN001
     assert renewed.expires_at > datetime.now(UTC) + timedelta(days=60)
 
 
+def test_renewal_inbox_covers_data_access_for_path_approvers(container) -> None:  # noqa: ANN001
+    """Data-access assignments renew like sensitivity: path approvers see their own paths only."""
+    identity = _service(container)
+    access = AccessRequestService(container.storage, identity)
+    actor = _admin()
+    _seed_sensitivity(identity, actor)
+    access.upsert_approver(
+        UpsertCategoryApproverRequest(
+            category_path="finance",
+            principal_name="finance.lead@example.com",
+            principal_type=PrincipalKind.USER,
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    finance_lead = type(
+        "U", (), {"user_name": "finance.lead@example.com", "is_admin": False, "groups": ["users"]}
+    )()
+    expires_soon = datetime.now(UTC) + timedelta(days=10)
+
+    finance_grant = identity.assign(
+        AssignAttributeRequest(
+            principal_name="analyst@example.com",
+            principal_type=PrincipalKind.USER,
+            attribute_key="data_access",
+            attribute_value="finance",
+            expires_at=expires_soon,
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    public_grant = identity.assign(
+        AssignAttributeRequest(
+            principal_name="analyst@example.com",
+            principal_type=PrincipalKind.USER,
+            attribute_key="data_access",
+            attribute_value="public",
+            expires_at=expires_soon,
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+
+    def renewal_ids(user) -> set[str]:  # noqa: ANN001
+        inbox = access.approvals_inbox(user)  # type: ignore[arg-type]
+        return {
+            item.assignment.assignment_id
+            for item in inbox.items
+            if item.kind.value == "RENEWAL" and item.assignment is not None
+        }
+
+    lead_ids = renewal_ids(finance_lead)
+    assert finance_grant.assignment_id in lead_ids
+    assert public_grant.assignment_id not in lead_ids
+    assert {finance_grant.assignment_id, public_grant.assignment_id} <= renewal_ids(actor)
+
+    renewed = access.approve_renewal(
+        finance_grant.assignment_id,
+        DecideAccessRequestBody(expires_at=datetime.now(UTC) + timedelta(days=90)),
+        finance_lead,  # type: ignore[arg-type]
+    )
+    assert renewed.expires_at is not None
+    assert renewed.expires_at > datetime.now(UTC) + timedelta(days=60)
+    assert finance_grant.assignment_id not in renewal_ids(finance_lead)
+
+    with pytest.raises(ForbiddenError):
+        access.approve_renewal(
+            public_grant.assignment_id,
+            DecideAccessRequestBody(),
+            finance_lead,  # type: ignore[arg-type]
+        )
+
+    access.dismiss_renewal(public_grant.assignment_id, actor)  # type: ignore[arg-type]
+    assert public_grant.assignment_id not in renewal_ids(actor)
+
+
 def test_api_access_request_flow(client: TestClient, container) -> None:  # noqa: ANN001
     identity = _service(container)
     _seed_sensitivity(identity, _admin())

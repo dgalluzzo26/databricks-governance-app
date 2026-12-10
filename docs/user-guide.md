@@ -220,5 +220,6 @@ its dimension. Request `*` or the values you need.
 **My request went to App admins instead of a named group.** No approver is configured for that
 path or dimension. That is expected for many row-filter dimensions.
 
-**My access is about to expire.** Request the same attribute again before it expires. For
-sensitivity paths, approvers also see expiring access in their inbox and can renew it.
+**My access is about to expire.** Request the same attribute again before it expires. Approvers
+also see any access that expires within 30 days in their inbox (sensitivity, data access, and
+row-filter) and can renew it.

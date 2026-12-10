@@ -654,13 +654,13 @@ class AccessRequestService:
         return saved
 
     def approve_renewal(self, assignment_id: str, body: DecideAccessRequestBody, actor: CurrentUser):
-        """Extend an expiring sensitivity assignment from the approvals inbox.
+        """Extend an expiring assignment (any attribute kind) from the approvals inbox.
 
         Updates the assignment's expiry through the identity service (persisted and
         mirrored to Unity Catalog) and records an ``access_request.renewal_approved`` audit.
 
         Args:
-            assignment_id: Identifier of the active sensitivity assignment.
+            assignment_id: Identifier of the active assignment.
             body: Optional new expiry (defaults to the current expiry) and note.
             actor: The deciding approver or app admin.
 
@@ -669,19 +669,19 @@ class AccessRequestService:
 
         Raises:
             NotFoundError: If the assignment does not exist or is inactive.
-            InvalidRequestError: If it is not a sensitivity assignment, has no expiry, is
-                outside the renewal window, or the new expiry is not in the future.
-            ForbiddenError: If the actor is not an approver for the path's category nor an
+            InvalidRequestError: If it has no expiry, is outside the renewal window, or the
+                new expiry is not in the future.
+            ForbiddenError: If the actor is not an approver for the assignment's path nor an
                 app admin.
         """
         current = self._storage.identity_attributes.get_assignment(assignment_id)
         if current is None or not current.active:
             raise NotFoundError(f"Assignment {assignment_id} was not found")
-        if current.attribute_key != SENSITIVITY_ATTRIBUTE_KEY:
-            raise InvalidRequestError("Only sensitivity assignments can be renewed here")
         if current.expires_at is None:
             raise InvalidRequestError("Assignment has no expiry to renew")
-        self._require_can_decide(actor, current.attribute_value)
+        self._require_can_decide(
+            actor, current.attribute_value, attribute_key=current.attribute_key
+        )
         if not self._in_renewal_window(current.expires_at):
             raise InvalidRequestError(
                 f"Assignment is not within the {RENEWAL_WINDOW_DAYS}-day renewal window"
@@ -718,7 +718,9 @@ class AccessRequestService:
         current = self._storage.identity_attributes.get_assignment(assignment_id)
         if current is None or not current.active or current.expires_at is None:
             raise NotFoundError(f"Assignment {assignment_id} was not found")
-        self._require_can_decide(actor, current.attribute_value)
+        self._require_can_decide(
+            actor, current.attribute_value, attribute_key=current.attribute_key
+        )
         self._storage.access_requests.dismiss_renewal(
             assignment_id, current.expires_at, actor.user_name, datetime.now(UTC)
         )
@@ -770,12 +772,11 @@ class AccessRequestService:
 
         now = datetime.now(UTC)
         window_end = now + timedelta(days=RENEWAL_WINDOW_DAYS)
+        # Every attribute kind (sensitivity, data access, row-filter dimensions) renews the same way.
         assignments = self._storage.identity_attributes.list_assignments(
-            AttributeAssignmentFilter(
-                attribute_key=SENSITIVITY_ATTRIBUTE_KEY,
-                include_inactive=False,
-            )
+            AttributeAssignmentFilter(include_inactive=False)
         )
+        lookups = _RoutingLookups(self._storage, self._identity)
         for assignment in assignments:
             if assignment.expires_at is None:
                 continue
@@ -794,14 +795,13 @@ class AccessRequestService:
                 attribute_value=assignment.attribute_value,
             ):
                 continue
-            category = resolve_category(assignment.attribute_value, configured)
-            if not self._can_decide(
-                actor,
-                assignment.attribute_value,
-                category,
-                attribute_key=SENSITIVITY_ATTRIBUTE_KEY,
+            if not self._can_decide_for(
+                actor, assignment.attribute_value, attribute_key=assignment.attribute_key
             ):
                 continue
+            category = self.resolve_attribute_routing(
+                assignment.attribute_key, assignment.attribute_value, lookups
+            )["resolved_category"]
             items.append(
                 ApprovalInboxItem(
                     kind=ApprovalItemKind.RENEWAL,

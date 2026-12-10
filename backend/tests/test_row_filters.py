@@ -206,6 +206,56 @@ def test_upsert_dimension_regenerates_policy(container) -> None:  # noqa: ANN001
     assert any("CREATE OR REPLACE FUNCTION" in s for s in sql.executed)
 
 
+def test_row_filter_assignment_is_in_renewal_inbox_for_scope_approver(container) -> None:  # noqa: ANN001
+    from datetime import UTC, datetime, timedelta
+
+    from backend.app.models.access_request import UpsertCategoryApproverRequest
+    from backend.app.models.identity_attribute import AssignAttributeRequest
+    from backend.app.services.access_requests import AccessRequestService
+
+    identity, service, _sql = _services(container)
+    actor = _admin()
+    _ensure_data_access(identity, actor)
+    service.upsert_dimension(
+        UpsertRowFilterDimensionRequest(
+            access_path="finance",
+            name="state",
+            value_source=ValueSource.SQL,
+            value_sql="SELECT abbreviation FROM t",
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    access = AccessRequestService(container.storage, identity)
+    access.upsert_approver(
+        UpsertCategoryApproverRequest(
+            category_path="finance",
+            principal_name="finance.lead@example.com",
+            principal_type=PrincipalKind.USER,
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    finance_lead = type(
+        "U", (), {"user_name": "finance.lead@example.com", "is_admin": False, "groups": ["users"]}
+    )()
+    grant = identity.assign(
+        AssignAttributeRequest(
+            principal_name="analyst@example.com",
+            principal_type=PrincipalKind.USER,
+            attribute_key="finance.state",
+            attribute_value="CA",
+            expires_at=datetime.now(UTC) + timedelta(days=10),
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    inbox = access.approvals_inbox(finance_lead)  # type: ignore[arg-type]
+    renewal_ids = {
+        item.assignment.assignment_id
+        for item in inbox.items
+        if item.kind.value == "RENEWAL" and item.assignment is not None
+    }
+    assert grant.assignment_id in renewal_ids
+
+
 def test_upsert_dimension_retries_policy_when_tag_value_is_missing(
     container, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # noqa: ANN001
