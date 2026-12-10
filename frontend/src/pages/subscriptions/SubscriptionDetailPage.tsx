@@ -43,11 +43,13 @@ function Detail({ subscription: s }: { subscription: Subscription }) {
   const [note, setNote] = useState("");
   const [extendTo, setExtendTo] = useState(() => toLocalInput(s.expiresAt));
   const isAdmin = options.data?.isAdmin ?? false;
+  const requiresApproval = options.data?.requiresApproval ?? true;
   const isCreator = user.data?.userName?.toLowerCase() === s.createdBy.toLowerCase();
   const pending = s.status === "PENDING_APPROVAL";
   const ended = ["EXPIRED", "REVOKED", "DENIED"].includes(s.phase);
-  const canManage = isAdmin || isCreator;
-  const canEdit = isAdmin ? !ended : isCreator && pending;
+  // get() only returns subscriptions the caller is authorized to manage (admin, creator, or co-approver).
+  const canManage = isAdmin || isCreator || (options.data?.canCreate ?? false);
+  const canEdit = isAdmin ? !ended : canManage && !ended && (pending || !requiresApproval);
   const phase = PHASE_LABELS[s.phase];
   const id = s.subscriptionId;
   const run = (body: Parameters<typeof action.mutate>[0]) =>

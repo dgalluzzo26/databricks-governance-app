@@ -951,13 +951,17 @@ function AttributesStep({ draft, onChange }: { draft: WizardDraft; onChange: (pa
     });
   const valuesFor = (key: string): string[] => {
     const definition = allDefs.find((d) => d.key === key);
+    const isRowFilter = Boolean(definition && definition.valueSource !== "governed_tags");
     const values = (definition?.allowedValues ?? []).filter((v) => v && v !== "*");
-    if (options?.isAdmin) return values;
+    const withWildcard = (list: string[]) => (isRowFilter ? ["*", ...list] : list);
+    if (options?.isAdmin) return withWildcard(values);
     const entry = (grantable.data?.attributes ?? []).find((item) => item.key.toLowerCase() === key.toLowerCase());
-    if (!entry?.categories.length) return values;
+    if (!entry?.categories.length) return withWildcard(values);
     const prefixes = entry.categories.map((path) => path.toLowerCase());
-    // Row-filter codes (CA, NY) are not paths — keep the full list for scoped dimensions.
-    if (key.includes(".") && !values.some((v) => v.includes("."))) return values;
+    // Row-filter codes (CA, NY) are not paths — keep the full list (plus *) for scoped dimensions.
+    if (isRowFilter || (key.includes(".") && !values.some((v) => v.includes(".")))) {
+      return withWildcard(values);
+    }
     return values.filter((value) => {
       const lower = value.toLowerCase();
       return prefixes.some((prefix) => lower === prefix || lower.startsWith(`${prefix}.`));

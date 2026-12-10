@@ -128,17 +128,44 @@ class SubscriptionService:
         )
 
     def list(self, actor: CurrentUser) -> SubscriptionList:
-        """Admins see every subscription; approvers see the ones they created."""
+        """Admins see every subscription; approvers see ones they created or cover."""
         self._require_creator(actor)
         items = self._storage.subscriptions.list_subscriptions()
         if not actor.is_admin:
-            items = [s for s in items if s.created_by.lower() == actor.user_name.lower()]
+            other_obj_resources = [
+                r
+                for s in items
+                if s.created_by.lower() != actor.user_name.lower()
+                for r in s.resources
+                if r.selector == ResourceSelector.OBJECT and r.securable_kind in DATA_KINDS
+            ]
+            inventory = (
+                self._engine.inventory_for(other_obj_resources, self._engine.settings())
+                if other_obj_resources
+                else None
+            )
+            items = [s for s in items if self._can_see(s, actor, inventory=inventory)]
         return SubscriptionList(subscriptions=items, total=len(items))
 
     def get(self, subscription_id: str, actor: CurrentUser) -> Subscription:
         """One subscription the caller may see."""
         subscription = self._storage.subscriptions.get_subscription(subscription_id)
-        if subscription is None or not self._can_see(subscription, actor):
+        if subscription is None:
+            raise NotFoundError(f"Subscription {subscription_id} was not found")
+        if not actor.is_admin and subscription.created_by.lower() != actor.user_name.lower():
+            obj_resources = [
+                r
+                for r in subscription.resources
+                if r.selector == ResourceSelector.OBJECT and r.securable_kind in DATA_KINDS
+            ]
+            inventory = (
+                self._engine.inventory_for(obj_resources, self._engine.settings())
+                if obj_resources
+                else None
+            )
+        else:
+            inventory = None
+        if not self._can_see(subscription, actor, inventory=inventory):
             raise NotFoundError(f"Subscription {subscription_id} was not found")
         return subscription
 
@@ -206,9 +233,10 @@ class SubscriptionService:
         return subscription
 
     def update(self, subscription_id: str, draft: SubscriptionDraft, actor: CurrentUser) -> Subscription:
-        """Edit who, what, and when. Admins edit any; creators only while pending."""
+        """Edit who, what, and when. Admins edit any; scoped approvers while pending or if approval is off."""
         current = self.get(subscription_id, actor)
-        if not actor.is_admin and current.status != SubscriptionStatus.PENDING_APPROVAL:
+        requires_approval = self._app_settings.get_settings().subscriptions_require_admin_approval
+        if not actor.is_admin and requires_approval and current.status != SubscriptionStatus.PENDING_APPROVAL:
             raise ForbiddenError("Only app admins can edit a subscription after it is decided")
         if current.status in (SubscriptionStatus.DENIED, SubscriptionStatus.REVOKED):
             raise InvalidRequestError("Denied or revoked subscriptions cannot be edited")
@@ -261,9 +289,10 @@ class SubscriptionService:
         return updated
 
     def extend(self, subscription_id: str, expires_at: datetime, actor: CurrentUser) -> Subscription:
-        """Move the end time (app admins, or the creator while pending)."""
+        """Move the end time (app admins, or scoped approvers while pending / when approval is off)."""
         current = self.get(subscription_id, actor)
-        if not actor.is_admin and current.status != SubscriptionStatus.PENDING_APPROVAL:
+        requires_approval = self._app_settings.get_settings().subscriptions_require_admin_approval
+        if not actor.is_admin and requires_approval and current.status != SubscriptionStatus.PENDING_APPROVAL:
             raise ForbiddenError("Only app admins can extend a decided subscription")
         if current.status in (SubscriptionStatus.DENIED, SubscriptionStatus.REVOKED):
             raise InvalidRequestError("Denied or revoked subscriptions cannot be extended")
@@ -274,10 +303,8 @@ class SubscriptionService:
         return updated
 
     def revoke(self, subscription_id: str, actor: CurrentUser) -> Subscription:
-        """End a subscription now (app admins or its creator)."""
+        """End a subscription now (app admins or an authorized approver for its scope)."""
         current = self.get(subscription_id, actor)
-        if not (actor.is_admin or current.created_by.lower() == actor.user_name.lower()):
-            raise ForbiddenError("Only app admins or the creator can revoke this subscription")
         if current.status in (SubscriptionStatus.DENIED, SubscriptionStatus.REVOKED):
             return current
         now = datetime.now(UTC)
@@ -307,10 +334,8 @@ class SubscriptionService:
         self._audit("subscription.deleted", actor, current, {})
 
     def sync_now(self, subscription_id: str, actor: CurrentUser) -> SubscriptionSyncState:
-        """Reconcile one subscription immediately (app admins or its creator)."""
-        current = self.get(subscription_id, actor)
-        if not (actor.is_admin or current.created_by.lower() == actor.user_name.lower()):
-            raise ForbiddenError("Only app admins or the creator can sync this subscription")
+        """Reconcile one subscription immediately (app admins or an authorized approver for its scope)."""
+        self.get(subscription_id, actor)
         state = self._engine.sync_one(subscription_id)
         if state is None:
             raise NotFoundError(f"Subscription {subscription_id} was not found")
@@ -529,9 +554,44 @@ class SubscriptionService:
         if not actor.is_admin:
             raise ForbiddenError("This action requires app administrator access")
 
-    @staticmethod
-    def _can_see(subscription: Subscription, actor: CurrentUser) -> bool:
-        return actor.is_admin or subscription.created_by.lower() == actor.user_name.lower()
+    def _can_see(
+        self,
+        subscription: Subscription,
+        actor: CurrentUser,
+        *,
+        inventory: Any = None,
+    ) -> bool:
+        """Admins see all; approvers see subscriptions they created or whose full scope they cover."""
+        if actor.is_admin:
+            return True
+        if not actor.is_approver:
+            return False
+        if subscription.created_by.lower() == actor.user_name.lower():
+            return True
+        if subscription.review_exempt:
+            return False
+        for resource in subscription.resources:
+            if any(p in (Privilege.ALL_PRIVILEGES, Privilege.MANAGE) for p in resource.privileges):
+                return False
+        try:
+            self._check_scope(
+                SubscriptionDraft(
+                    name=subscription.name,
+                    display_name=subscription.display_name,
+                    description=subscription.description,
+                    starts_at=subscription.starts_at,
+                    expires_at=subscription.expires_at,
+                    review_exempt=False,
+                    subjects=subscription.subjects,
+                    resources=subscription.resources,
+                    attributes=subscription.attributes,
+                ),
+                actor,
+                inventory,
+            )
+        except ForbiddenError:
+            return False
+        return True
 
     def _audit(self, event_type: str, actor: CurrentUser, subscription: Subscription, extra: dict) -> None:
         self._storage.audit.record(

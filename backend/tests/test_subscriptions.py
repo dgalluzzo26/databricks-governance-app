@@ -567,3 +567,71 @@ def test_approvers_cannot_use_admin_level_or_workspace_objects() -> None:
         service.create(_draft(resources=[_object(SecurableKind.APP, "claims-app").model_dump()]), APPROVER)
     with pytest.raises(ForbiddenError):
         service.browse(APPROVER, SecurableKind.DASHBOARD, None)
+
+
+def test_co_approver_scope_visibility_and_editing() -> None:
+    """Co-approvers covering the same scope share visibility/edits; other approvers do not."""
+    from backend.app.core.errors import NotFoundError
+    from backend.app.models.user import CurrentUser
+
+    engine, storage, _sql, _da, identity, _ = _engine()
+    co_approver = CurrentUser(
+        user_name="co.approver@example.com",
+        email="co.approver@example.com",
+        display_name="Co Approver",
+        is_admin=False,
+        is_approver=True,
+        groups=[],
+    )
+    hr_approver = CurrentUser(
+        user_name="hr.approver@example.com",
+        email="hr.approver@example.com",
+        display_name="HR Approver",
+        is_admin=False,
+        is_approver=True,
+        groups=[],
+    )
+
+    def _grantable(actor: CurrentUser):
+        cats = ["people.hr"] if actor.user_name == hr_approver.user_name else ["people.ia"]
+        return SimpleNamespace(attributes=[SimpleNamespace(key="sensitivity", categories=cats)])
+
+    def _can_decide(actor: CurrentUser, value: str, attribute_key: str) -> bool:
+        del attribute_key
+        prefix = "people.hr" if actor.user_name == hr_approver.user_name else "people.ia"
+        return value.startswith(prefix)
+
+    service = _service(engine, storage, identity)
+    service._access_requests = SimpleNamespace(  # type: ignore[assignment]
+        grantable_attributes=_grantable,
+        _can_decide_for=_can_decide,
+    )
+
+    ia_sub = service.create(_draft(name="ia_shared"), APPROVER)
+    admin_only = service.create(_draft(name="admin_exempt", review_exempt=True), ADMIN)
+
+    # Co-approver sees IA subscription, not admin-exempt one; HR approver sees neither.
+    assert [s.name for s in service.list(co_approver).subscriptions] == ["ia_shared"]
+    assert service.list(hr_approver).subscriptions == []
+    assert len(service.list(ADMIN).subscriptions) == 2
+
+    with pytest.raises(NotFoundError):
+        service.get(ia_sub.subscription_id, hr_approver)
+    with pytest.raises(NotFoundError):
+        service.get(admin_only.subscription_id, co_approver)
+
+    # Co-approver can edit while PENDING_APPROVAL.
+    edited = service.update(ia_sub.subscription_id, _draft(name="ia_shared", display_name="Updated by co"), co_approver)
+    assert edited.display_name == "Updated by co"
+
+    # Once approved with approval flag ON, non-admin cannot edit.
+    service.decide(ia_sub.subscription_id, SimpleNamespace(approve=True, note=None), ADMIN)  # type: ignore[arg-type]
+    with pytest.raises(ForbiddenError):
+        service.update(ia_sub.subscription_id, _draft(name="ia_shared", display_name="Too late"), co_approver)
+
+    # When approval flag is OFF, co-approver can edit an APPROVED subscription in scope.
+    service._app_settings.save_settings(AppSettings(subscriptions_require_admin_approval=False), ADMIN)
+    edited_active = service.update(
+        ia_sub.subscription_id, _draft(name="ia_shared", display_name="Active edit"), co_approver
+    )
+    assert edited_active.display_name == "Active edit"
