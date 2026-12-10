@@ -25,18 +25,24 @@ export function MermaidDiagram({ source }: { source: string }) {
     void (async () => {
       try {
         const { default: mermaid } = await import("mermaid");
+        const renderId = `${id}-${resolvedTheme}`;
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
+          suppressErrorRendering: true,
           theme: resolvedTheme === "dark" ? "dark" : "default",
           flowchart: { htmlLabels: true, useMaxWidth: true },
         });
-        const result = await mermaid.render(`${id}-${resolvedTheme}`, source);
+        const result = await mermaid.render(renderId, source);
         if (!cancelled) {
           setSvg(result.svg);
           setFailed(false);
         }
       } catch {
+        // Mermaid v11 can still append a stray error node to document.body on parse failure.
+        const renderId = `${id}-${resolvedTheme}`;
+        document.getElementById(renderId)?.remove();
+        document.getElementById(`d${renderId}`)?.remove();
         if (!cancelled) setFailed(true);
       }
     })();

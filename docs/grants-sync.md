@@ -265,7 +265,7 @@ sequenceDiagram
   loop each group with parent_group
     S->>SCIM: PATCH /Groups/{child} add members [parent]
   end
-  loop each membership change (membership_concurrency at a time; one group's patches stay sequential)
+  loop each membership change (membership_concurrency at a time, per-group patches sequential)
     S->>SCIM: resolve principal id (Groups filter / users.list / service_principals.list)
     S->>SCIM: PATCH /Groups/{group} add or remove member
   end
