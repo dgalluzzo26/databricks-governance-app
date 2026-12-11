@@ -165,3 +165,77 @@ def test_identity_definition_syncs_settings_and_sensitivity_tags(container) -> N
 
     sens = svc.get_definition("sensitivity")
     assert sens.governed_tag_keys == ["domain", "subdomain", "sensitivity"]
+
+
+def test_four_level_access_and_two_level_sensitivity(container) -> None:  # noqa: ANN001
+    from backend.app.clients.cache import TtlCache
+
+    # 1. ABAC UDFs with 4 access tags + 2 sensitivity tags
+    variant_sql = abac_udfs.build_mask_variant_sql(
+        "`c`.`s`.`mask_variant`",
+        "`c`.`s`.`has_sensitivity`",
+        "`c`.`s`.`apply_mask_rule`",
+        access_tag_keys=["domain", "business_unit", "source_system", "dataset"],
+        sensitivity_tag_keys=["information_type", "data_element"],
+    )
+    assert "domain STRING,\n  business_unit STRING,\n  source_system STRING,\n  dataset STRING," in variant_sql
+    assert "information_type STRING,\n  data_element STRING," in variant_sql
+    assert "concat_ws('.', domain, business_unit, source_system, dataset, information_type, data_element)" in variant_sql
+
+    # 2. Planner composes 4-level path
+    settings = DataAccessSettings(
+        access_tag_keys=["domain", "business_unit", "source_system", "dataset"],
+        sensitivity_tag_keys=["information_type", "data_element"],
+    )
+    tags = [
+        TagRow("table", "src_femago", "odp", "panel", "domain", "finance"),
+        TagRow("table", "src_femago", "odp", "panel", "business_unit", "gpd"),
+        TagRow("table", "src_femago", "odp", "panel", "source_system", "femago"),
+        TagRow("table", "src_femago", "odp", "panel", "dataset", "panel"),
+        TagRow("table", "src_femago", "odp", "panel", "data_governance_status", "ready"),
+    ]
+    plan = plan_data_access(settings, tags, [], [])
+    assert "dac_finance_gpd_femago_panel" in {g.name for g in plan.groups}
+
+    # 3. IdentityAttributeService saves 4-level data_access + 2-level sensitivity and syncs settings
+    tags_svc = GovernedTagService(
+        _FakeWorkspace(
+            {
+                "domain": ["finance"],
+                "business_unit": ["gpd"],
+                "source_system": ["femago"],
+                "dataset": ["panel"],
+                "information_type": ["pii"],
+                "data_element": ["name", "email"],
+            }
+        ),
+        TtlCache(60),
+    )
+    svc = IdentityAttributeService(container.storage, tags_svc, sql=None)
+    actor = _Admin()
+    svc.upsert_definition(
+        UpsertAttributeDefinitionRequest(
+            key="data_access",
+            value_source=ValueSource.GOVERNED_TAGS,
+            governed_tag_keys=["domain", "business_unit", "source_system", "dataset"],
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    sens = svc.upsert_definition(
+        UpsertAttributeDefinitionRequest(
+            key="sensitivity",
+            value_source=ValueSource.GOVERNED_TAGS,
+            governed_tag_keys=["information_type", "data_element"],
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    assert sens.governed_tag_keys == [
+        "domain",
+        "business_unit",
+        "source_system",
+        "dataset",
+        "information_type",
+        "data_element",
+    ]
+    assert svc.access_tag_keys() == ["domain", "business_unit", "source_system", "dataset"]
+    assert svc.sensitivity_tag_keys() == ["information_type", "data_element"]

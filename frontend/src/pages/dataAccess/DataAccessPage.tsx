@@ -557,6 +557,22 @@ function SettingsCard(props: {
             </span>
           </label>
           <label className={styles.field}>
+            <span className={styles.label}>Sensitivity tag(s)</span>
+            <input
+              className={styles.input}
+              value={
+                form.sensitivityTagKeys?.length ? form.sensitivityTagKeys.join(", ") : "sensitivity"
+              }
+              readOnly
+              aria-readonly="true"
+              title="Set by the Identity sensitivity definition"
+            />
+            <span className={styles.muted}>
+              Ordered tags composed after the access path, from the{" "}
+              <Link to="/identity?tab=definitions">Identity sensitivity definition</Link>.
+            </span>
+          </label>
+          <label className={styles.field}>
             <span className={styles.label}>Review tag</span>
             <input
               className={styles.input}

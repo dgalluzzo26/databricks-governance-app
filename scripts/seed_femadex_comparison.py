@@ -145,6 +145,78 @@ PILOT_SOURCE_SYSTEMS = [
     "artemis",
 ]
 
+ALL_SOURCE_SYSTEMS = [*PILOT_SOURCE_SYSTEMS, "femadex"]
+
+BUSINESS_UNIT_BY_SOURCE: dict[str, str] = {
+    "individual_assistance": "ia",
+    "femago": "gpd",
+    "dts": "orr",
+    "ifmis": "ocfo",
+    "openfema": "openfema",
+    "eaglei": "orr",
+    "pivot": "fima",
+    "artemis": "ehp",
+}
+
+BUSINESS_UNIT_BY_DOMAIN: dict[str, str] = {
+    "assessments": "ia",
+    "assets": "logistics",
+    "authorities": "ehp",
+    "communications": "external",
+    "external_coordination": "external",
+    "finance": "ocfo",
+    "incidents": "orr",
+    "information_technology": "cio",
+    "organizations": "gpd",
+    "people": "ochco",
+    "threats_and_hazards": "fima",
+    "training_and_exercises": "nted",
+}
+
+ALL_BUSINESS_UNITS = sorted(
+    set(BUSINESS_UNIT_BY_SOURCE.values()) | set(BUSINESS_UNIT_BY_DOMAIN.values()) | {"pa"}
+)
+
+INFORMATION_TYPES = ["bus", "fin", "legal", "phi", "pii", "sec", "spii"]
+
+DATA_ELEMENTS = [
+    "address",
+    "agency_id",
+    "award",
+    "bank_acct",
+    "biometric",
+    "credit",
+    "demographic",
+    "disability",
+    "dob",
+    "email",
+    "geo",
+    "income",
+    "infrastructure",
+    "name",
+    "phone",
+    "predecisional",
+    "privileged",
+    "protected",
+    "secret",
+    "ssn",
+    "systems",
+]
+
+_ELEMENT_MAP: dict[str, str] = {
+    "agencyid": "agency_id",
+    "bankacct": "bank_acct",
+}
+
+
+def split_sensitivity(raw: str) -> tuple[str, str]:
+    """Split legacy ``TYPE.Element`` sensitivity into ``(information_type, data_element)``."""
+    parts = raw.strip().split(".", 1)
+    info_type = parts[0].strip().lower()
+    raw_el = (parts[1] if len(parts) > 1 else parts[0]).strip().lower()
+    data_el = _ELEMENT_MAP.get(raw_el, raw_el)
+    return info_type, data_el
+
 
 @dataclass(frozen=True)
 class ColSpec:
@@ -168,8 +240,20 @@ class TableSpec:
     rows: list[tuple[Any, ...]] = field(default_factory=list)
 
     @property
+    def business_unit(self) -> str:
+        return BUSINESS_UNIT_BY_SOURCE.get(
+            self.source_system, BUSINESS_UNIT_BY_DOMAIN.get(self.domain, "external")
+        )
+
+    @property
+    def dataset(self) -> str:
+        if self.table_name == "subgrant_closeout_review_obj":
+            return "panel"
+        return self.subdomain
+
+    @property
     def access_path(self) -> str:
-        return f"{self.domain}.{self.subdomain}"
+        return f"{self.domain}.{self.business_unit}.{self.source_system}.{self.dataset}"
 
     @property
     def is_staging(self) -> bool:
@@ -952,9 +1036,10 @@ def _materialize_table(
         }
     else:
         table_tags = {
-            "source_system": spec.source_system,
             "domain": spec.domain,
-            "subdomain": spec.subdomain,
+            "business_unit": spec.business_unit,
+            "source_system": spec.source_system,
+            "dataset": spec.dataset,
             "access_level": spec.access_level,
             "data_governance_status": "ready",
         }
@@ -965,9 +1050,13 @@ def _materialize_table(
     for col in spec.columns:
         col_tags: dict[str, str] = {}
         if col.sensitivity:
+            info_type, data_el = split_sensitivity(col.sensitivity)
             col_tags["domain"] = spec.domain
-            col_tags["subdomain"] = spec.subdomain
-            col_tags["sensitivity"] = col.sensitivity
+            col_tags["business_unit"] = spec.business_unit
+            col_tags["source_system"] = spec.source_system
+            col_tags["dataset"] = spec.dataset
+            col_tags["information_type"] = info_type
+            col_tags["data_element"] = data_el
             col_tags["data_type"] = "string"
             if col.mask_rule:
                 col_tags["mask_rule"] = col.mask_rule
@@ -986,9 +1075,10 @@ def _materialize_table(
             f"CREATE OR REPLACE VIEW {odp_view} COMMENT '{desc}' AS SELECT * FROM {full_name}",
         )
         odp_tags = {
-            "source_system": spec.source_system,
             "domain": spec.domain,
-            "subdomain": spec.subdomain,
+            "business_unit": spec.business_unit,
+            "source_system": spec.source_system,
+            "dataset": spec.dataset,
             "access_level": spec.access_level,
             "data_governance_status": "ready",
         }
@@ -1022,13 +1112,20 @@ def main() -> None:
     w = WorkspaceClient(config=Config(profile=args.profile, retry_timeout_seconds=30))
     wh = args.warehouse_id
 
-    # Step 1: Update governed tag policies (domain, subdomain, source_system, access_level)
+    # Step 1: Update governed tag policies (4-level data access + 2-level sensitivity)
     print("\n==> Step 1: Updating governed tag policies")
     domain_values = sorted(DOMAINS.keys())
-    subdomain_values = sorted({sub for subs in DOMAINS.values() for sub in subs} | {"all_data_types"})
+    dataset_values = sorted(
+        {sub for subs in DOMAINS.values() for sub in subs}
+        | {t.dataset for t in PILOT_TABLES}
+        | {"all_data_types", "panel"}
+    )
     _ensure_tag_policy(w, "domain", domain_values, "FEMA top-level business domain")
-    _ensure_tag_policy(w, "subdomain", subdomain_values, "FEMA plain business subdomain (composed with domain)")
-    _ensure_tag_policy(w, "source_system", PILOT_SOURCE_SYSTEMS, "FEMADex source system identifier")
+    _ensure_tag_policy(w, "business_unit", ALL_BUSINESS_UNITS, "FEMA business unit / directorate")
+    _ensure_tag_policy(w, "source_system", ALL_SOURCE_SYSTEMS, "FEMADex source system identifier")
+    _ensure_tag_policy(w, "dataset", dataset_values, "Logical dataset within a source system")
+    _ensure_tag_policy(w, "information_type", INFORMATION_TYPES, "Sensitivity information type (e.g. pii, fin)")
+    _ensure_tag_policy(w, "data_element", DATA_ELEMENTS, "Sensitivity data element (e.g. name, email, ssn)")
     _ensure_tag_policy(w, "access_level", ["enterprise", "restricted"], "Broadly shareable enterprise vs restricted")
 
     # Step 2: Reconcile dga_* schemas (drop unused pruned subdomains, tag all schemas with domain + subdomain)
@@ -1046,6 +1143,7 @@ def main() -> None:
                 _exec(w, wh, f"DROP SCHEMA IF EXISTS `{cat}`.`{sch}` CASCADE")
             if to_drop:
                 print(f"  {cat}: dropped {len(to_drop)} unused schemas")
+        bu = BUSINESS_UNIT_BY_DOMAIN.get(dom, "external")
         for sub in subs:
             if sub not in existing_schemas:
                 _exec(w, wh, f"CREATE SCHEMA IF NOT EXISTS `{cat}`.`{sub}`")
@@ -1053,7 +1151,7 @@ def main() -> None:
             _exec(
                 w,
                 wh,
-                f"ALTER SCHEMA `{cat}`.`{sub}` SET TAGS ('domain' = '{dom}', 'subdomain' = '{sub}')",
+                f"ALTER SCHEMA `{cat}`.`{sub}` SET TAGS ('domain' = '{dom}', 'business_unit' = '{bu}', 'dataset' = '{sub}')",
             )
 
     # Step 3: Create the 8 src_* catalogs with ssz, odp, data_products schemas & enroll them
@@ -1103,6 +1201,103 @@ def main() -> None:
 
     print(f"\nCompleted {done}/{len(tasks)} table materializations (errors={len(errors)}).")
     if errors:
+        raise SystemExit(1)
+
+    # Step 5: Backfill all pre-existing dga_* tables & sensitive columns with 4-level access + 2-level sensitivity tags
+    print("\n==> Step 5: Backfilling existing dga_* tables & columns with 4-level access + 2-level sensitivity tags")
+    pilot_dga_keys = {(f"dga_{s.domain}", s.subdomain, s.table_name) for s in PILOT_TABLES}
+    tbl_res = w.statement_execution.execute_statement(
+        warehouse_id=wh,
+        statement=(
+            "SELECT table_catalog, table_schema, table_name, table_type "
+            "FROM system.information_schema.tables "
+            "WHERE table_catalog LIKE 'dga_%' "
+            "AND table_schema NOT IN ('information_schema', 'default')"
+        ),
+        wait_timeout="50s",
+    )
+    existing_dga_tables = [
+        (r[0], r[1], r[2], r[3])
+        for r in (tbl_res.result.data_array or [])
+        if (r[0], r[1], r[2]) not in pilot_dga_keys
+    ]
+
+    # Fetch existing column sensitivity tags on those pre-existing dga_* tables
+    col_res = w.statement_execution.execute_statement(
+        warehouse_id=wh,
+        statement=(
+            "SELECT catalog_name, schema_name, table_name, column_name, tag_value "
+            "FROM system.information_schema.column_tags "
+            "WHERE catalog_name LIKE 'dga_%' AND lower(tag_name) = 'sensitivity'"
+        ),
+        wait_timeout="50s",
+    )
+    sens_by_table: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    for r in (col_res.result.data_array or []):
+        key = (r[0], r[1], r[2])
+        if key not in pilot_dga_keys:
+            sens_by_table.setdefault(key, []).append((r[3], r[4]))
+
+    # Fetch existing table access_level tags so we preserve enterprise vs restricted
+    al_res = w.statement_execution.execute_statement(
+        warehouse_id=wh,
+        statement=(
+            "SELECT catalog_name, schema_name, table_name, tag_value "
+            "FROM system.information_schema.table_tags "
+            "WHERE catalog_name LIKE 'dga_%' AND lower(tag_name) = 'access_level'"
+        ),
+        wait_timeout="50s",
+    )
+    al_by_table = {(r[0], r[1], r[2]): str(r[3]).strip().lower() for r in (al_res.result.data_array or [])}
+
+    def _backfill_one(cat: str, sch: str, tbl: str, ttype: str) -> None:
+        dom = cat[len("dga_"):]
+        bu = BUSINESS_UNIT_BY_DOMAIN.get(dom, "external")
+        src_sys = "femadex"
+        ds = sch
+        al = al_by_table.get((cat, sch, tbl))
+        if al not in {"enterprise", "restricted"}:
+            al = "enterprise" if tbl == "summary" else "restricted"
+        stmt_kind = "VIEW" if "VIEW" in str(ttype).upper() else "TABLE"
+        full = f"`{cat}`.`{sch}`.`{tbl}`"
+        _exec(
+            w,
+            wh,
+            f"ALTER {stmt_kind} {full} SET TAGS ("
+            f"'domain' = '{dom}', 'business_unit' = '{bu}', "
+            f"'source_system' = '{src_sys}', 'dataset' = '{ds}', "
+            f"'access_level' = '{al}', 'data_governance_status' = 'ready')",
+        )
+        if stmt_kind == "TABLE":
+            for col_name, raw_sens in sens_by_table.get((cat, sch, tbl), []):
+                info_type, data_el = split_sensitivity(raw_sens)
+                _exec(
+                    w,
+                    wh,
+                    f"ALTER TABLE {full} ALTER COLUMN `{col_name}` SET TAGS ("
+                    f"'domain' = '{dom}', 'business_unit' = '{bu}', "
+                    f"'source_system' = '{src_sys}', 'dataset' = '{ds}', "
+                    f"'information_type' = '{info_type}', 'data_element' = '{data_el}')",
+                )
+
+    bf_done = 0
+    bf_errors: list[tuple[str, Exception]] = []
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        bf_futs = {
+            ex.submit(_backfill_one, cat, sch, tbl, ttype): f"{cat}.{sch}.{tbl}"
+            for cat, sch, tbl, ttype in existing_dga_tables
+        }
+        for fut in as_completed(bf_futs):
+            label = bf_futs[fut]
+            try:
+                fut.result()
+                bf_done += 1
+            except Exception as exc:
+                bf_errors.append((label, exc))
+                print(f"  BACKFILL ERROR {label}: {exc}")
+
+    print(f"Backfilled {bf_done}/{len(existing_dga_tables)} existing dga_* tables (errors={len(bf_errors)}).")
+    if bf_errors:
         raise SystemExit(1)
 
 

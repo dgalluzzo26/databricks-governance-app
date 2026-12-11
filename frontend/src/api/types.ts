@@ -940,8 +940,10 @@ export type DataAccessConflictPolicy = "hold" | "warn";
 /** Admin-editable configuration for the data-access group dry-run. */
 export interface DataAccessSettings {
   accessTagKey: string;
-  /** Ordered governed tag keys that compose the data-access path (e.g. `["domain", "subdomain"]`). */
+  /** Ordered governed tag keys that compose the data-access path (e.g. `["domain", "business_unit", "source_system", "dataset"]`). */
   accessTagKeys?: string[];
+  /** Ordered governed tag keys that compose the sensitivity suffix (e.g. `["information_type", "data_element"]`). */
+  sensitivityTagKeys?: string[];
   reviewTagKey: string;
   reviewTagValue: string;
   /** Governed tag that picks the mask rule on a column (default `mask_rule`). */

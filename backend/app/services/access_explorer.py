@@ -91,14 +91,19 @@ def _require_identifier(value: str, label: str) -> str:
     return name
 
 
-_BASE_TAG_KEYS = ("sensitivity", "row_filter")
+_BASE_TAG_KEYS = ("row_filter",)
 
 
 def _tag_keys(
-    mask_rule_key: str, data_type_key: str, access_keys: tuple[str, ...] = ("access_path",)
+    mask_rule_key: str,
+    data_type_key: str,
+    access_keys: tuple[str, ...] = ("access_path",),
+    sensitivity_keys: tuple[str, ...] = ("sensitivity",),
 ) -> tuple[str, ...]:
-    """Governed tag names the explorer reads; access, mask rule, and data type keys come from settings."""
-    return tuple(dict.fromkeys((*access_keys, *_BASE_TAG_KEYS, mask_rule_key, data_type_key)))
+    """Governed tag names the explorer reads; access, sensitivity, mask rule, and data type come from settings."""
+    return tuple(
+        dict.fromkeys((*access_keys, *sensitivity_keys, *_BASE_TAG_KEYS, mask_rule_key, data_type_key))
+    )
 
 
 class _ColumnSource(NamedTuple):
@@ -765,8 +770,9 @@ class AccessExplorerService:
     def _column_tags_for_table(self, catalog: str, schema: str, table: str) -> dict[str, dict[str, str]]:
         """Read explorer-relevant column tags for one table or view, keyed by column name."""
         access_keys = self._access_tag_keys()[0]
+        sens_keys = tuple(self._mask_rules.sensitivity_tag_keys())
         tag_in_list = ", ".join(
-            string_literal(k) for k in _tag_keys(*self._mask_rules.tag_keys(), access_keys)
+            string_literal(k) for k in _tag_keys(*self._mask_rules.tag_keys(), access_keys, sens_keys)
         )
         tag_rows = self._sql.query(
             f"""
@@ -907,12 +913,13 @@ class AccessExplorerService:
         ]
 
     def _column_tag_map(self, raw: dict[str, str]) -> ColumnTagMap:
-        """Column tags read from a lower-case tag dict, using configured access, mask rule, and data type keys."""
+        """Column tags read from a lower-case tag dict, using configured access, sensitivity, mask rule, and data type keys."""
         mask_rule_key, data_type_key = self._mask_rules.tag_keys()
         access_keys, _review_key, _review_value, separator = self._access_tag_keys()
+        sens_keys = self._mask_rules.sensitivity_tag_keys()
         return ColumnTagMap(
             sensitivity_category=compose_access_path(raw, access_keys, separator),
-            sensitivity=raw.get("sensitivity"),
+            sensitivity=compose_access_path(raw, sens_keys, separator),
             mask_rule=raw.get(mask_rule_key),
             data_type=raw.get(data_type_key),
             row_filter=raw.get("row_filter"),

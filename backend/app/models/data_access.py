@@ -107,6 +107,7 @@ class DataAccessSettings(ApiModel):
 
     access_tag_key: str = "access_path"
     access_tag_keys: list[str] = Field(default_factory=list)
+    sensitivity_tag_keys: list[str] = Field(default_factory=lambda: ["sensitivity"])
     review_tag_key: str = "data_governance_status"
     review_tag_value: str = "ready"
     # Governed tags that pick the mask rule and carry the data type used to route sensitivity
@@ -184,6 +185,14 @@ class DataAccessSettings(ApiModel):
             self.access_tag_key = normalized[0]
         else:
             self.access_tag_keys = [self.access_tag_key]
+        sens_seen: set[str] = set()
+        sens_norm: list[str] = []
+        for raw in self.sensitivity_tag_keys:
+            cleaned = (raw or "").strip()
+            if cleaned and cleaned.lower() not in sens_seen:
+                sens_seen.add(cleaned.lower())
+                sens_norm.append(cleaned)
+        self.sensitivity_tag_keys = sens_norm or ["sensitivity"]
         return self
 
     @field_validator("interval_minutes")

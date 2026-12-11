@@ -1935,10 +1935,6 @@ function DefinitionsPanel() {
 
   /** Adds or removes a governed tag key from the selection. */
   const toggleTag = (tagKey: string) => {
-    if (purpose === "sensitivity") {
-      setSelectedTags([tagKey]);
-      return;
-    }
     setSelectedTags((current) =>
       current.includes(tagKey) ? current.filter((item) => item !== tagKey) : [...current, tagKey],
     );
@@ -1999,7 +1995,7 @@ function DefinitionsPanel() {
       purpose === "sensitivity" ? SENSITIVITY_KEY : key.trim() || DEFAULT_DATA_ACCESS_KEY;
     const tagsForSave =
       purpose === "sensitivity"
-        ? selectedTags.filter((tag) => !accessTagSet.has(tag.toLowerCase())).slice(0, 1)
+        ? selectedTags.filter((tag) => !accessTagSet.has(tag.toLowerCase()))
         : selectedTags;
     await upsert.mutateAsync({
       key: resolvedKey,
@@ -2028,7 +2024,7 @@ function DefinitionsPanel() {
       const sensitivityTags = definition.governedTagKeys.filter(
         (tag) => !accessTagSet.has(tag.toLowerCase()),
       );
-      setSelectedTags(sensitivityTags.length ? [sensitivityTags[0] ?? SENSITIVITY_KEY] : [SENSITIVITY_KEY]);
+      setSelectedTags(sensitivityTags.length ? sensitivityTags : [SENSITIVITY_KEY]);
     } else {
       setSelectedTags(
         definition.governedTagKeys.length ? definition.governedTagKeys : accessTagKeys,
@@ -2184,8 +2180,8 @@ function DefinitionsPanel() {
               <span className={styles.label}>
                 Governed tags
                 {purpose === "data_access"
-                  ? " (ordered tags composed into the access path, e.g. domain, subdomain)"
-                  : " (pick the sensitivity tag; data-access tag(s) are added automatically)"}
+                  ? " (ordered tags composed into the access path, e.g. domain, business_unit, source_system, dataset)"
+                  : " (ordered sensitivity tags, e.g. information_type, data_element; data-access tags are prepended automatically)"}
               </span>
               <input
                 className={styles.input}

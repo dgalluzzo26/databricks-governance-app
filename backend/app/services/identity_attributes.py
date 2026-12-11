@@ -167,6 +167,16 @@ class IdentityAttributeService:
         """Return the primary (root) configured data-access UC tag key (default ``access_path``)."""
         return self.access_tag_keys()[0]
 
+    def sensitivity_tag_keys(self) -> list[str]:
+        """Return the ordered sensitivity UC tag keys (e.g. ``['information_type', 'data_element']``)."""
+        raw = self._storage.settings.get_all().get(_DATA_ACCESS_SETTINGS_KEY)
+        if not raw:
+            return [SENSITIVITY_TAG_KEY]
+        try:
+            return [k.lower() for k in DataAccessSettings.model_validate(raw).sensitivity_tag_keys]
+        except Exception:  # noqa: BLE001
+            return [SENSITIVITY_TAG_KEY]
+
     def managed_group_prefix(self) -> str:
         """Return the Data Access managed-group prefix (default ``dac_``)."""
         raw = self._storage.settings.get_all().get(_DATA_ACCESS_SETTINGS_KEY)
@@ -325,6 +335,15 @@ class IdentityAttributeService:
             and saved_raw.governed_tag_keys
         ):
             self._sync_data_access_settings_tags(saved_raw.governed_tag_keys, actor.user_name)
+        elif (
+            saved_raw.key.lower() == SENSITIVITY_ATTRIBUTE_KEY
+            and saved_raw.value_source == ValueSource.GOVERNED_TAGS
+            and saved_raw.governed_tag_keys
+        ):
+            access_lower = {k.lower() for k in self.access_tag_keys()}
+            sens_only = [t for t in saved_raw.governed_tag_keys if t.lower() not in access_lower]
+            if sens_only:
+                self._sync_sensitivity_settings_tags(sens_only, actor.user_name)
         saved = self._enrich(saved_raw)
         self._mirror_definition(saved)
         self._audit(
@@ -860,11 +879,7 @@ class IdentityAttributeService:
         others = [tag for tag in tag_keys if tag.strip().lower() not in access_lower]
         if not others:
             others = [SENSITIVITY_TAG_KEY]
-        if len(others) != 1:
-            raise InvalidRequestError(
-                "Sensitivity definitions pick one tag; the data-access access tag(s) are added automatically"
-            )
-        return [*access_tags, others[0]]
+        return [*access_tags, *others]
 
     def _enforce_purpose_uniqueness(
         self,
@@ -943,17 +958,32 @@ class IdentityAttributeService:
         sens = self._storage.identity_attributes.get_definition(SENSITIVITY_ATTRIBUTE_KEY)
         if sens is not None and sens.value_source == ValueSource.GOVERNED_TAGS:
             old_access = {k.lower() for k in current.access_tag_keys} | {k.lower() for k in cleaned}
-            leaf = next(
-                (t for t in sens.governed_tag_keys if t.lower() not in old_access),
-                SENSITIVITY_TAG_KEY,
-            )
-            next_sens_tags = [*cleaned, leaf]
+            leaves = [t for t in sens.governed_tag_keys if t.lower() not in old_access] or [
+                SENSITIVITY_TAG_KEY
+            ]
+            next_sens_tags = [*cleaned, *leaves]
             if [k.lower() for k in sens.governed_tag_keys] != [k.lower() for k in next_sens_tags]:
                 updated_sens = sens.model_copy(
                     update={"governed_tag_keys": next_sens_tags, "updated_by": actor}
                 )
                 self._storage.identity_attributes.upsert_definition(updated_sens)
                 self._mirror_definition(self._enrich(updated_sens))
+
+    def _sync_sensitivity_settings_tags(self, sens_tag_keys: list[str], actor: str) -> None:
+        """Keep DataAccessSettings.sensitivity_tag_keys aligned with the sensitivity definition."""
+        cleaned = [k.strip() for k in sens_tag_keys if k and k.strip()]
+        if not cleaned:
+            return
+        raw = self._storage.settings.get_all().get(_DATA_ACCESS_SETTINGS_KEY)
+        try:
+            current = DataAccessSettings.model_validate(raw) if raw else DataAccessSettings()
+        except Exception:  # noqa: BLE001
+            current = DataAccessSettings()
+        if [k.lower() for k in current.sensitivity_tag_keys] != [k.lower() for k in cleaned]:
+            updated = current.model_copy(update={"sensitivity_tag_keys": cleaned})
+            self._storage.settings.put_many(
+                {_DATA_ACCESS_SETTINGS_KEY: updated.model_dump(mode="json")}, actor
+            )
 
     def _enrich(self, definition: AttributeDefinition) -> AttributeDefinition:
         """Return a copy of the definition with its effective allowed values.
@@ -1070,14 +1100,86 @@ class IdentityAttributeService:
         cache[cache_key] = (now, values)
         return list(values)
 
+    def _composed_sensitivity_leaves(self, sens_keys: list[str]) -> list[str]:
+        """Return valid sensitivity leaves for single- or multi-tag sensitivity (e.g. ``['information_type', 'data_element']``).
+
+        When 2+ tags are bound, starts with root values from ``sens_keys[0]`` and adds
+        every contiguous dotted combination actually tagged on Unity Catalog columns
+        (cached for 60s).
+        """
+        if len(sens_keys) == 1:
+            return self._governed_tags.get_tag(sens_keys[0]).values
+
+        import time
+
+        cache_key = ("sens", *(k.lower() for k in sens_keys))
+        now = time.monotonic()
+        cache = getattr(self, "_composed_paths_cache", None)
+        if cache is None:
+            cache = {}
+            self._composed_paths_cache = cache
+        cached = cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < 60.0:
+            return list(cached[1])
+
+        values: list[str] = []
+        seen: set[str] = set()
+        for root_val in self._governed_tags.get_tag(sens_keys[0]).values:
+            if root_val and root_val.lower() not in seen:
+                seen.add(root_val.lower())
+                values.append(root_val)
+
+        if self._sql is None:
+            cache[cache_key] = (now, values)
+            return list(values)
+
+        from backend.app.clients.sql import string_literal
+
+        keys_l = [k.lower() for k in sens_keys]
+        in_sql = ", ".join(string_literal(k) for k in keys_l)
+        try:
+            rows = self._sql.query(
+                f"""
+                SELECT concat_ws('.', catalog_name, schema_name, table_name, column_name) AS col_id,
+                       lower(tag_name) AS tag_name, tag_value
+                FROM system.information_schema.column_tags
+                WHERE lower(tag_name) IN ({in_sql})
+                """
+            )
+        except Exception:  # noqa: BLE001
+            return values
+
+        by_col: dict[str, dict[str, str]] = {}
+        for row in rows:
+            cid = str(row.get("col_id") or "")
+            k = str(row.get("tag_name") or "").lower()
+            v = str(row.get("tag_value") or "").strip()
+            if cid and k and v:
+                by_col.setdefault(cid, {})[k] = v
+
+        discovered: list[str] = []
+        for tag_map in by_col.values():
+            parts: list[str] = []
+            for k in keys_l:
+                v = tag_map.get(k)
+                if not v:
+                    break
+                parts.append(v)
+                path = ".".join(parts)
+                if path.lower() not in seen:
+                    seen.add(path.lower())
+                    discovered.append(path)
+        values.extend(sorted(discovered, key=str.lower))
+        cache[cache_key] = (now, values)
+        return list(values)
+
     def _allowed_values_for_tags(self, tag_keys: list[str]) -> list[str]:
         """Resolve assignment vocabulary from governed tags.
 
-        Supports both single-tag access (e.g. ``['access_path']``) and ordered multi-tag
-        access (e.g. ``['domain', 'subdomain']``). When a sensitivity tag is also bound,
-        composes ``<access_path>.<sensitivity>`` paths from the resolved access paths.
+        Supports single- or multi-tag data access (e.g. ``['domain', 'business_unit',
+        'source_system', 'dataset']``) and single- or multi-tag sensitivity (e.g.
+        ``['information_type', 'data_element']``). Composes ``<access_path>.<sensitivity>``.
         """
-        key_set = {tag.lower() for tag in tag_keys}
         access_keys = self.access_tag_keys()
         access_set = {k.lower() for k in access_keys}
         present_access = [tag for tag in tag_keys if tag.lower() in access_set]
@@ -1090,7 +1192,7 @@ class IdentityAttributeService:
                 categories = self._composed_access_paths(present_access)
             if not other:
                 return categories
-            leaves = self._governed_tags.get_tag(other[0]).values
+            leaves = self._composed_sensitivity_leaves(other)
             values: list[str] = []
             seen: set[str] = set()
             for category in categories:

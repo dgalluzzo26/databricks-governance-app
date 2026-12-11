@@ -61,21 +61,32 @@ RETURN EXISTS (
 )"""
 
 
-def _access_params(access_tag_keys: Sequence[str] | None) -> list[str]:
-    """Return validated SQL parameter names for the configured data-access tag keys."""
-    raw = list(access_tag_keys) if access_tag_keys else ["access_path"]
-    params: list[str] = []
+def _tag_params(
+    access_tag_keys: Sequence[str] | None,
+    sensitivity_tag_keys: Sequence[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return validated, collision-free SQL parameter names for access and sensitivity tags."""
+    raw_access = list(access_tag_keys) if access_tag_keys else ["access_path"]
+    raw_sens = list(sensitivity_tag_keys) if sensitivity_tag_keys else ["sensitivity"]
+    reserved = {"value", "g", "mask_rule"}
     seen: set[str] = set()
-    for key in raw:
-        clean = re.sub(r"[^A-Za-z0-9_]", "_", key.strip().lower())
-        if not clean or clean[0].isdigit():
-            clean = f"tag_{clean}"
-        if clean in ("value", "g", "sensitivity", "mask_rule"):
-            clean = f"access_{clean}"
-        if clean not in seen:
-            seen.add(clean)
-            params.append(clean)
-    return params or ["access_path"]
+
+    def _clean(items: list[str], prefix: str, default: str) -> list[str]:
+        out: list[str] = []
+        for key in items:
+            name = re.sub(r"[^A-Za-z0-9_]", "_", key.strip().lower())
+            if not name or name[0].isdigit():
+                name = f"tag_{name}"
+            if name in reserved or name in seen:
+                name = f"{prefix}_{name}"
+            if name not in seen:
+                seen.add(name)
+                out.append(name)
+        return out or [default]
+
+    access_params = _clean(raw_access, "access", "access_path")
+    sens_params = _clean(raw_sens, "sens", "sensitivity")
+    return access_params, sens_params
 
 
 def build_mask_variant_sql(
@@ -83,19 +94,20 @@ def build_mask_variant_sql(
     has_sensitivity_fqn: str,
     apply_fqn: str,
     access_tag_keys: Sequence[str] | None = None,
+    sensitivity_tag_keys: Sequence[str] | None = None,
 ) -> str:
-    """Return DDL for ``mask_variant(value, <access_tags...>, sensitivity, mask_rule)``.
+    """Return DDL for ``mask_variant(value, <access_tags...>, <sensitivity_tags...>, mask_rule)``.
 
-    Returns the value when the caller holds ``<access_path>.sensitivity``; otherwise applies
-    the registry mask rule via ``apply_mask_rule``. NULL values stay NULL.
+    Returns the value when the caller holds ``<access_path>.<sensitivity_path>``; otherwise
+    applies the registry mask rule via ``apply_mask_rule``. NULL values stay NULL.
     """
-    params = _access_params(access_tag_keys)
-    param_decls = ",\n".join(f"  {p} STRING" for p in params)
-    concat_args = ", ".join([*params, "sensitivity"])
+    access_params, sens_params = _tag_params(access_tag_keys, sensitivity_tag_keys)
+    all_params = [*access_params, *sens_params]
+    param_decls = ",\n".join(f"  {p} STRING" for p in all_params)
+    concat_args = ", ".join(all_params)
     return f"""CREATE OR REPLACE FUNCTION {function_fqn}(
   value VARIANT,
 {param_decls},
-  sensitivity STRING,
   mask_rule STRING
 )
 RETURNS VARIANT
@@ -113,8 +125,9 @@ def build_geo_mask_sql(
     function_fqn: str,
     has_sensitivity_fqn: str,
     access_tag_keys: Sequence[str] | None = None,
+    sensitivity_tag_keys: Sequence[str] | None = None,
 ) -> str:
-    """Return DDL for ``mask_<kind>_4326(g, <access_tags...>, sensitivity)``.
+    """Return DDL for ``mask_<kind>_4326(g, <access_tags...>, <sensitivity_tags...>)``.
 
     Returns the geometry/geography value when the caller holds the sensitivity path,
     otherwise ``NULL``.
@@ -125,13 +138,13 @@ def build_geo_mask_sql(
     if kind not in GEO_KINDS:
         raise ValueError(f"Unsupported geo kind: {kind!r}")
     typed = GEO_KINDS[kind]
-    params = _access_params(access_tag_keys)
-    param_decls = ",\n".join(f"  {p} STRING" for p in params)
-    concat_args = ", ".join([*params, "sensitivity"])
+    access_params, sens_params = _tag_params(access_tag_keys, sensitivity_tag_keys)
+    all_params = [*access_params, *sens_params]
+    param_decls = ",\n".join(f"  {p} STRING" for p in all_params)
+    concat_args = ", ".join(all_params)
     return f"""CREATE OR REPLACE FUNCTION {function_fqn}(
   g {typed},
-{param_decls},
-  sensitivity STRING
+{param_decls}
 )
 RETURNS {typed}
 LANGUAGE SQL

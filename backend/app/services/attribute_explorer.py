@@ -351,7 +351,8 @@ class AttributeExplorerService:
 
         settings = self._data_access.get_settings().settings
         access_keys = [k.lower() for k in settings.access_tag_keys]
-        in_sql = ", ".join(string_literal(k) for k in (*access_keys, "sensitivity"))
+        sens_keys = [k.lower() for k in settings.sensitivity_tag_keys]
+        in_sql = ", ".join(string_literal(k) for k in dict.fromkeys((*access_keys, *sens_keys)))
         value_l = value.lower()
         try:
             rows = self._sql.query(
@@ -380,7 +381,7 @@ class AttributeExplorerService:
         out: list[UnlockedTable] = []
         for (catalog, schema, table, column), tags in by_column.items():
             category = compose_access_path(tags, access_keys, settings.hierarchy_separator)
-            sensitivity = tags.get("sensitivity", "").strip()
+            sensitivity = compose_access_path(tags, sens_keys, settings.hierarchy_separator)
             if not category or not sensitivity:
                 continue
             path = f"{category}.{sensitivity}"
