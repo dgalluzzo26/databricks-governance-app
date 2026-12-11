@@ -1548,6 +1548,36 @@ class DataAccessService:
             ]
             self._storage.settings.put_many({_RUNS_KEY: blob[:RUN_HISTORY_LIMIT]}, "system")
 
+    def record_subscriptions_phase(
+        self,
+        run_id: str | None,
+        *,
+        elapsed_seconds: float,
+        finished_at: datetime | None = None,
+    ) -> bool:
+        """Extend the matching sync run's ``finished_at`` and profile with the subscriptions task.
+
+        Called by the second task (``subscriptions``) of the sync job so Execution time in the UI
+        covers both the grants sync and subscription reconciliation.
+        """
+        runs = self._runs()
+        if not runs:
+            return False
+        target_id = (run_id or "").strip()
+        target = next((r for r in runs if r.run_id == target_id), None) if target_id else runs[0]
+        if target is None:
+            return False
+        end = finished_at or datetime.now(UTC)
+        new_finished = max(target.finished_at, end) if target.finished_at is not None else end
+        profile = target.profile
+        if profile is not None:
+            phases = dict(profile.phases)
+            phases["subscriptions"] = round(max(0.0, elapsed_seconds), 3)
+            profile = profile.model_copy(update={"phases": phases})
+        updated = target.model_copy(update={"finished_at": new_finished, "profile": profile})
+        self._write_run(updated)
+        return True
+
     def _lock_held(self) -> bool:
         """True when a non-stale sync lock is present."""
         current = self._storage.settings.get_all().get(_LOCK_KEY) or {}

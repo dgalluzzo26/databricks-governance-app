@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 _here = Path(globals().get("__file__") or sys.argv[0]).resolve()
@@ -50,7 +52,17 @@ def main(argv: list[str] | None = None) -> int:
             if trigger == SyncTrigger.SCHEDULE.value and not settings.schedule_enabled:
                 logger.info("Schedule paused (schedule_enabled=false); exiting without subscription sync")
                 return 0
+            started = time.perf_counter()
             result = container.subscriptions.sync_all()
+            elapsed = time.perf_counter() - started
+            try:
+                container.data_access.record_subscriptions_phase(
+                    (args.run_id or "").strip() or None,
+                    elapsed_seconds=elapsed,
+                    finished_at=datetime.now(UTC),
+                )
+            except Exception:  # noqa: BLE001 - never fail subscription sync on run-history update
+                logger.warning("Failed to record subscriptions phase on sync run", exc_info=True)
             logger.info(
                 "Subscriptions: processed=%d active=%d grants+=%d grants-=%d "
                 "members+=%d members-=%d failed=%d",
