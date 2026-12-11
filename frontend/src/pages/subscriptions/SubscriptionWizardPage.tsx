@@ -30,6 +30,7 @@ import type {
 import { PrincipalPicker } from "@/components/PrincipalPicker";
 import { Alert, Badge, Card, ErrorAlert, PageHeader, SearchableSelect, Spinner } from "@/components/ui";
 import shared from "../identity/IdentityPage.module.css";
+import { CatalogTreePicker, TREE_KINDS, type TreeSelection } from "./CatalogTreePicker";
 import styles from "./Subscriptions.module.css";
 import {
   DATA_KINDS,
@@ -425,6 +426,35 @@ function AccessStep({
         },
       ],
     });
+  const [showTreeBrowser, setShowTreeBrowser] = useState(false);
+  const [treeSelected, setTreeSelected] = useState<TreeSelection[]>([]);
+  const [treePreset, setTreePreset] = useState<PrivilegePreset>("READ");
+
+  const addTreeSelections = () => {
+    if (treeSelected.length === 0) return;
+    const existing = new Set(
+      draft.resources
+        .filter((r) => r.selector === "OBJECT" && r.securableKind && r.fullName)
+        .map((r) => `${r.securableKind}:${r.fullName}`),
+    );
+    const additions: SubscriptionResource[] = treeSelected
+      .filter((item) => !existing.has(`${item.kind}:${item.fullName}`))
+      .map((item) => ({
+        selector: "OBJECT",
+        securableKind: item.kind,
+        fullName: item.fullName,
+        conditions: [],
+        levels: [],
+        preset: treePreset,
+        privileges: [],
+      }));
+    if (additions.length > 0) {
+      onChange({ resources: [...draft.resources, ...additions] });
+    }
+    setTreeSelected([]);
+    setShowTreeBrowser(false);
+  };
+
   const addObject = () =>
     onChange({
       resources: [
@@ -450,12 +480,58 @@ function AccessStep({
           onRemove={() => onChange({ resources: draft.resources.filter((_, i) => i !== index) })}
         />
       ))}
+      {showTreeBrowser && (
+        <section className={styles.resourceCard} aria-label="Browse catalogs, schemas, and tables">
+          <div className={styles.resourceHeader}>
+            <strong>Browse catalogs, schemas &amp; tables</strong>
+            <button
+              type="button"
+              className={shared.button}
+              onClick={() => {
+                setTreeSelected([]);
+                setShowTreeBrowser(false);
+              }}
+            >
+              Close
+            </button>
+          </div>
+          <CatalogTreePicker mode="multi" selected={treeSelected} onChange={setTreeSelected} />
+          <div className={styles.treeFooter}>
+            <label className={shared.field}>
+              <span className={shared.label}>Permissions for selected</span>
+              <select
+                className={shared.select}
+                value={treePreset}
+                onChange={(e) => setTreePreset(e.target.value as PrivilegePreset)}
+              >
+                <option value="READ">{PRESET_LABELS.READ.label}</option>
+                <option value="BUILD">{PRESET_LABELS.BUILD.label}</option>
+                {options.isAdmin && <option value="ADMIN">{PRESET_LABELS.ADMIN.label}</option>}
+              </select>
+            </label>
+            <button
+              type="button"
+              className={`${shared.button} ${shared.buttonPrimary}`}
+              disabled={treeSelected.length === 0}
+              onClick={addTreeSelections}
+            >
+              Add {treeSelected.length} selected
+            </button>
+          </div>
+        </section>
+      )}
       <Card title={draft.resources.length ? "Add more access" : "What should they reach?"}>
         <div className={styles.choiceGrid}>
           <button type="button" className={styles.choice} onClick={addTagMatch}>
             <span className={styles.choiceTitle}>Match by tags</span>
             <span className={styles.choiceHint}>
               Every catalog, schema, table or volume whose tags match. New matches are picked up on each sync.
+            </span>
+          </button>
+          <button type="button" className={styles.choice} onClick={() => setShowTreeBrowser(true)}>
+            <span className={styles.choiceTitle}>Browse catalogs, schemas &amp; tables</span>
+            <span className={styles.choiceHint}>
+              Expand a tree and check one or more catalogs, schemas, or individual tables at once.
             </span>
           </button>
           <button type="button" className={styles.choice} onClick={addObject}>
@@ -519,12 +595,13 @@ function ObjectPicker({
   onChange: (resource: SubscriptionResource) => void;
 }) {
   const kind = resource.securableKind ?? "SCHEMA";
-  const inCatalog = DATA_KINDS.includes(kind);
+  const isTreeKind = TREE_KINDS.includes(kind);
+  const inCatalog = DATA_KINDS.includes(kind) && !isTreeKind;
   const parts = (resource.fullName ?? "").split(".");
   const [catalog, setCatalog] = useState(inCatalog ? parts[0] ?? "" : "");
   const [schema, setSchema] = useState(parts[1] ?? "");
-  const needsSchema = inCatalog && kind !== "CATALOG";
-  const needsLeaf = needsSchema && kind !== "SCHEMA";
+  const needsSchema = inCatalog;
+  const needsLeaf = inCatalog;
   const catalogs = useSubscriptionBrowse("CATALOG", null, inCatalog);
   const schemas = useSubscriptionBrowse("SCHEMA", catalog || null, needsSchema && Boolean(catalog));
   const leaves = useSubscriptionBrowse(kind, catalog && schema ? `${catalog}.${schema}` : null, needsLeaf && Boolean(catalog && schema));
@@ -555,7 +632,17 @@ function ObjectPicker({
           ))}
         </select>
       </label>
-      {kind === "WORKSPACE_FOLDER" ? (
+      {isTreeKind ? (
+        <CatalogTreePicker
+          mode="single"
+          value={
+            resource.fullName && (kind === "CATALOG" || kind === "SCHEMA" || kind === "TABLE")
+              ? { kind, fullName: resource.fullName }
+              : null
+          }
+          onSelect={(sel) => set(sel.fullName, sel.kind)}
+        />
+      ) : kind === "WORKSPACE_FOLDER" ? (
         <FolderPicker path={resource.fullName || "/"} onChange={(path) => set(path)} />
       ) : LISTED_KINDS.includes(kind) ? (
         <ListedPicker

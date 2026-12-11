@@ -153,4 +153,44 @@ describe("Subscriptions", () => {
     await screen.findByLabelText("Name");
     expect(screen.queryByText(/Waive the review gate/)).not.toBeInTheDocument();
   });
+
+  it("lets users multi-select catalogs, schemas, and tables from the tree picker", async () => {
+    const user = userEvent.setup();
+    const services = fakeServices();
+    vi.spyOn(services.subscriptions, "browse").mockImplementation(async (kind, parent) => {
+      if (kind === "CATALOG") {
+        return { items: [{ name: "dga_people", label: "dga_people", comment: "" }, { name: "dga_finance", label: "dga_finance", comment: "" }] };
+      }
+      if (kind === "SCHEMA" && parent === "dga_people") {
+        return { items: [{ name: "dga_people.survivors", label: "survivors", comment: "" }] };
+      }
+      if (kind === "TABLE" && parent === "dga_people.survivors") {
+        return { items: [{ name: "dga_people.survivors.records", label: "records", comment: "" }] };
+      }
+      return { items: [] };
+    });
+    const create = vi.spyOn(services.subscriptions, "create");
+    renderApp("/subscriptions/new", services);
+    await openAccessStep(user);
+
+    await user.click(screen.getByRole("button", { name: /Browse catalogs, schemas & tables/ }));
+    const tree = await screen.findByRole("tree", { name: "Catalog, schema, and table browser" });
+    await user.click(await within(tree).findByRole("button", { name: "Expand catalog dga_people" }));
+    await user.click(await within(tree).findByRole("button", { name: "Expand schema dga_people.survivors" }));
+    await user.click(await within(tree).findByRole("checkbox", { name: /Table\s*records/i }));
+    await user.click(within(tree).getByRole("checkbox", { name: /Catalog\s*dga_finance/i }));
+    await user.click(screen.getByRole("button", { name: "Add 2 selected" }));
+
+    await user.click(screen.getByRole("button", { name: "Next: Attributes" }));
+    await user.click(screen.getByRole("button", { name: "Next: Review" }));
+    await user.click(await screen.findByRole("button", { name: "Create subscription" }));
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resources: expect.arrayContaining([
+          expect.objectContaining({ selector: "OBJECT", securableKind: "TABLE", fullName: "dga_people.survivors.records", preset: "READ" }),
+          expect.objectContaining({ selector: "OBJECT", securableKind: "CATALOG", fullName: "dga_finance", preset: "READ" }),
+        ]),
+      }),
+    );
+  });
 });

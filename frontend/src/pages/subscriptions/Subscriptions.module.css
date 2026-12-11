@@ -269,3 +269,154 @@
   color: var(--color-danger-text);
   font-size: var(--font-size-sm);
 }
+
+/* Catalog -> Schema -> Table tree picker */
+
+.treeWrap {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+.treeHeader {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.treeHeader input {
+  flex: 1 1 240px;
+}
+
+.treeSelectedHint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.treeBox {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  max-height: 280px;
+  overflow-y: auto;
+  padding: var(--space-1);
+}
+
+.treeEmpty,
+.treeStatus {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.treeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-1);
+}
+
+.treeRow:hover {
+  background: var(--color-primary-subtle);
+}
+
+.treeRowSelected {
+  background: var(--color-primary-subtle);
+  font-weight: 600;
+}
+
+.treeLeafRow {
+  padding-left: 26px;
+}
+
+.treeChevron {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  flex: none;
+  font-size: 0.78rem;
+}
+
+.treeChevron:hover {
+  background: var(--color-border-subtle);
+  color: var(--color-text);
+}
+
+.treeLabel,
+.treeSelectBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px var(--space-1);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.treeSelectBtn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.treeCovered {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.treeKind {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  background: var(--color-surface-subtle, #f4f6f7);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 1px 5px;
+  flex: none;
+}
+
+.treeName {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeHint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.treeChildren {
+  padding-left: 20px;
+  border-left: 1px solid var(--color-border-subtle);
+  margin-left: 11px;
+}
+
+.treeFooter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border-subtle);
+}
