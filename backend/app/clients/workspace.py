@@ -7,8 +7,13 @@ import os
 import threading
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.config import Config
 
 from backend.app.core.config import AppConfig
+
+# Cap Databricks SDK retry backoff so transient 503/OIDC blips fail fast instead of hitting
+# the Databricks Apps proxy timeout (default SDK timeout is 300s).
+_SDK_RETRY_TIMEOUT_SECONDS = 30
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +84,12 @@ class WorkspaceClientFactory:
         """
         # auth_type="pat" stops the SDK from also picking up the SP's OAuth env vars.
         return WorkspaceClient(
-            host=self.host, token=access_token, auth_type="pat", retry_timeout_seconds=30
+            config=Config(
+                host=self.host,
+                token=access_token,
+                auth_type="pat",
+                retry_timeout_seconds=_SDK_RETRY_TIMEOUT_SECONDS,
+            )
         )
 
     @property
@@ -125,8 +135,13 @@ class WorkspaceClientFactory:
     def _build_app(self) -> WorkspaceClient:
         """Build the app client from the CLI profile, if set, else default SDK auth."""
         if self._config.databricks_profile:
-            return WorkspaceClient(profile=self._config.databricks_profile, retry_timeout_seconds=30)
-        return WorkspaceClient(retry_timeout_seconds=30)
+            return WorkspaceClient(
+                config=Config(
+                    profile=self._config.databricks_profile,
+                    retry_timeout_seconds=_SDK_RETRY_TIMEOUT_SECONDS,
+                )
+            )
+        return WorkspaceClient(config=Config(retry_timeout_seconds=_SDK_RETRY_TIMEOUT_SECONDS))
 
     def _build_admin(self) -> WorkspaceClient:
         """Build the Account Admin SP client, falling back to the app client with a warning.
@@ -147,5 +162,10 @@ class WorkspaceClientFactory:
         host = host or self.app().config.host
         logger.info("Using Account Admin service principal for Unity Catalog access")
         return WorkspaceClient(
-            host=host, client_id=client_id, client_secret=client_secret, retry_timeout_seconds=30
+            config=Config(
+                host=host,
+                client_id=client_id,
+                client_secret=client_secret,
+                retry_timeout_seconds=_SDK_RETRY_TIMEOUT_SECONDS,
+            )
         )
