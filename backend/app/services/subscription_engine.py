@@ -25,7 +25,7 @@ from typing import Any
 
 from backend.app.clients.sql import SqlExecutor, quote_identifier, string_literal
 from backend.app.clients.workspace import WorkspaceClientFactory
-from backend.app.models.data_access import DataAccessSettings
+from backend.app.models.data_access import DataAccessSettings, compose_access_path
 from backend.app.models.identity_attribute import (
     AssignAttributeRequest,
     AttributeAssignmentFilter,
@@ -140,6 +140,17 @@ class TagInventory:
             value = self.own(parent_kind, parent_name).get(key)
             if value:
                 return value
+        return None
+
+    def nearest_access_path(
+        self, kind: SecurableKind, full_name: str, access_keys: list[str], separator: str = "."
+    ) -> str | None:
+        """Compose the nearest data-access path on the object or its closest tagged parent."""
+        keys_l = [k.lower() for k in access_keys]
+        for parent_kind, parent_name in _lineage(kind, full_name):
+            composed = compose_access_path(self.own(parent_kind, parent_name), keys_l, separator)
+            if composed:
+                return composed
         return None
 
 
@@ -288,7 +299,7 @@ class SubscriptionEngine:
         self, resources: Iterable[SubscriptionResource], settings: DataAccessSettings
     ) -> TagInventory:
         """Load own tags for enrolled catalogs plus the catalogs of picked objects."""
-        keys = {settings.access_tag_key.lower(), settings.review_tag_key.lower()}
+        keys = {*(k.lower() for k in settings.access_tag_keys), settings.review_tag_key.lower()}
         catalogs = {c.lower() for c in self._data_access.list_enrolled_catalogs(settings, fresh=True)}
         for resource in resources:
             for condition in resource.conditions:
@@ -318,7 +329,7 @@ class SubscriptionEngine:
             inventory: Pre-loaded tags; loaded when None.
         """
         inv = inventory if inventory is not None else self.inventory_for(resources, settings)
-        access_key = settings.access_tag_key.lower()
+        access_keys = [k.lower() for k in settings.access_tag_keys]
         review_key = settings.review_tag_key.lower()
         review_value = settings.review_tag_value.strip().lower()
         separator = settings.hierarchy_separator
@@ -342,7 +353,11 @@ class SubscriptionEngine:
             if existing is not None:
                 existing.privileges = list(dict.fromkeys([*existing.privileges, *privileges]))
             else:
-                access = inv.nearest(kind, name, access_key) if kind in DATA_KINDS else None
+                access = (
+                    inv.nearest_access_path(kind, name, access_keys, separator)
+                    if kind in DATA_KINDS
+                    else None
+                )
                 seen[key] = MatchedObject(
                     securable_kind=kind,
                     full_name=name,
@@ -360,8 +375,8 @@ class SubscriptionEngine:
                 name = resource.full_name or ""
                 if kind is None:
                     continue
-                if kind in DATA_KINDS and not inv.nearest(kind, name, access_key):
-                    out.warnings.append(f"{name} has no {settings.access_tag_key} tag")
+                if kind in DATA_KINDS and not inv.nearest_access_path(kind, name, access_keys, separator):
+                    out.warnings.append(f"{name} has no {', '.join(settings.access_tag_keys)} tag")
                 add(kind, name, resource)
                 continue
             wanted = set(resource.levels)

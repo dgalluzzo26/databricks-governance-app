@@ -25,17 +25,30 @@ def is_sensitivity_definition(key: str, governed_tag_keys: Iterable[str]) -> boo
     return key.strip().lower() == SENSITIVITY_TAG_KEY or SENSITIVITY_TAG_KEY in tags
 
 
-def is_data_access_definition(key: str, governed_tag_keys: Iterable[str], access_tag_key: str) -> bool:
-    """Return True when a definition is the data-access definition for ``access_tag_key``.
+def is_data_access_definition(
+    key: str,
+    governed_tag_keys: Iterable[str],
+    access_tag_key: str | Iterable[str],
+) -> bool:
+    """Return True when a definition is the data-access definition for ``access_tag_key(s)``.
 
-    The sensitivity definition composes ``access_path.sensitivity`` values, so it also binds
-    the access tag. It is never a data-access definition, even though it links that tag.
+    The sensitivity definition composes ``<access_path>.sensitivity`` values, so it also binds
+    the access tag(s). It is never a data-access definition, even though it links those tags.
     """
-    needle = access_tag_key.strip().lower()
     tags = list(governed_tag_keys)
-    if not needle or is_sensitivity_definition(key, tags):
+    if is_sensitivity_definition(key, tags):
         return False
-    return key.strip().lower() == needle or needle in {tag.strip().lower() for tag in tags}
+    if isinstance(access_tag_key, str):
+        needles = [access_tag_key.strip().lower()] if access_tag_key.strip() else []
+    else:
+        needles = [k.strip().lower() for k in access_tag_key if k and k.strip()]
+    if not needles:
+        return False
+    tag_set = {tag.strip().lower() for tag in tags}
+    key_lower = key.strip().lower()
+    if key_lower == "data_access" and any(n in tag_set for n in needles):
+        return True
+    return key_lower == needles[0] or all(n in tag_set for n in needles)
 
 
 class AttributeSource(StrEnum):

@@ -103,7 +103,7 @@ class SubscriptionService:
         settings = self._engine.settings()
         can_create = actor.is_admin or actor.is_approver
         definitions = self._identity.list_definitions().definitions
-        keys = {settings.access_tag_key, settings.review_tag_key} | {
+        keys = {*settings.access_tag_keys, settings.review_tag_key} | {
             k for d in definitions for k in d.governed_tag_keys
         }
         tag_values: dict[str, list[str]] = {}
@@ -642,9 +642,9 @@ class SubscriptionService:
         allowed = self._allowed_paths(actor)
         if not allowed:
             raise ForbiddenError("You are not an approver for any access path")
-        access_key = settings.access_tag_key.lower()
+        access_keys = [k.lower() for k in settings.access_tag_keys]
         for resource in draft.resources:
-            self._check_resource_scope(resource, access_key, allowed, separator, inventory)
+            self._check_resource_scope(resource, access_keys, allowed, separator, inventory)
         for attribute in draft.attributes:
             if not self._access_requests._can_decide_for(  # noqa: SLF001
                 actor, attribute.attribute_value, attribute_key=attribute.attribute_key
@@ -656,16 +656,17 @@ class SubscriptionService:
     def _check_resource_scope(
         self,
         resource: SubscriptionResource,
-        access_key: str,
+        access_keys: list[str],
         allowed: list[str],
         separator: str,
         inventory: Any,
     ) -> None:
+        root_key = access_keys[0]
         if resource.selector == ResourceSelector.TAG_MATCH:
-            limits = [c for c in resource.conditions if c.tag_key.lower() == access_key]
+            limits = [c for c in resource.conditions if c.tag_key.lower() == root_key]
             if not limits:
                 raise ForbiddenError(
-                    f"Tag matches must include a {access_key} condition within your approver paths"
+                    f"Tag matches must include a {root_key} condition within your approver paths"
                 )
             for condition in limits:
                 outside = [v for v in condition.values if not path_within(v, allowed, separator)]
@@ -677,16 +678,22 @@ class SubscriptionService:
         if resource.securable_kind not in DATA_KINDS:
             raise ForbiddenError(f"Only app admins can grant {_kind_label(resource.securable_kind)}s")
         name = resource.full_name or ""
-        path = inventory.nearest(resource.securable_kind, name, access_key) if inventory is not None else None
+        path = (
+            inventory.nearest_access_path(resource.securable_kind, name, access_keys, separator)
+            if inventory is not None
+            else None
+        )
         if not path:
-            raise ForbiddenError(f"{name} has no {access_key} tag; only app admins can grant it")
+            raise ForbiddenError(
+                f"{name} has no {', '.join(access_keys)} tag; only app admins can grant it"
+            )
         if not path_within(path, allowed, separator):
             raise ForbiddenError(f"{name} ({path}) is outside your approver paths")
 
     def _allowed_paths(self, actor: CurrentUser) -> list[str]:
         """Access paths the approver covers (sensitivity and data-access approver scopes)."""
         settings = self._engine.settings()
-        keys = {"sensitivity", settings.access_tag_key.lower()}
+        keys = {"sensitivity", *(k.lower() for k in settings.access_tag_keys)}
         data_access = self._identity.find_data_access_definition()
         if data_access is not None:
             keys.add(data_access.key.lower())

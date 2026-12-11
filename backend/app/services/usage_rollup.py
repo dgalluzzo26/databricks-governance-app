@@ -226,10 +226,34 @@ def _active_assignments(alias: str = "a") -> str:
     )
 
 
-def aggregate_sql(tables: UsageTables, catalogs: list[str]) -> list[str]:
+def _normalized_access_keys(access_tag_keys: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    if not access_tag_keys:
+        return [DEFAULT_ACCESS_TAG_KEY]
+    if isinstance(access_tag_keys, str):
+        return [access_tag_keys.strip().lower() or DEFAULT_ACCESS_TAG_KEY]
+    out = [k.strip().lower() for k in access_tag_keys if k and k.strip()]
+    return out or [DEFAULT_ACCESS_TAG_KEY]
+
+
+def _compose_tag_expr(keys: list[str]) -> str:
+    """SQL expression composing ordered tag keys into a dotted path (NULL if root tag absent)."""
+    if len(keys) == 1:
+        return f"max(CASE WHEN lower(tag_name) = {string_literal(keys[0])} THEN tag_value END)"
+    parts = [f"max(CASE WHEN lower(tag_name) = {string_literal(k)} THEN tag_value END)" for k in keys]
+    return f"CASE WHEN {parts[0]} IS NOT NULL THEN concat_ws('.', {', '.join(parts)}) END"
+
+
+def aggregate_sql(
+    tables: UsageTables,
+    catalogs: list[str],
+    access_tag_keys: str | list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
     """Rebuild the daily summary tables for ``event_date >= :start``."""
     t = tables.fqn
     identity = tables.identity_table
+    keys = _normalized_access_keys(access_tag_keys)
+    cat_expr = _compose_tag_expr(keys)
+    col_tag_in = ", ".join(string_literal(k) for k in (*keys, "sensitivity"))
     column_users = f"SELECT DISTINCT user_name FROM {t('column_read_events')} WHERE event_date >= :start"
     return [
         f"DELETE FROM {t('table_usage_daily')} WHERE event_date >= :start",
@@ -257,11 +281,11 @@ WITH reads AS (
 ),
 tags AS (
   SELECT concat_ws('.', catalog_name, schema_name, table_name) AS table_full_name, column_name,
-    max(CASE WHEN tag_name = 'access_path' THEN tag_value END) AS sensitivity_category,
-    max(CASE WHEN tag_name = 'sensitivity' THEN tag_value END) AS sensitivity
+    {cat_expr} AS sensitivity_category,
+    max(CASE WHEN lower(tag_name) = 'sensitivity' THEN tag_value END) AS sensitivity
   FROM system.information_schema.column_tags
   WHERE {catalog_filter("catalog_name", catalogs)}
-    AND tag_name IN ('access_path', 'sensitivity')
+    AND lower(tag_name) IN ({col_tag_in})
   GROUP BY 1, 2
 ),
 {_principals_cte(tables, column_users)},
@@ -325,29 +349,39 @@ WHERE {_active_assignments()}""",
 
 
 def access_holder_sql(
-    tables: UsageTables, catalogs: list[str], attribute_keys: list[str], access_tag_key: str
+    tables: UsageTables,
+    catalogs: list[str],
+    attribute_keys: list[str],
+    access_tag_key: str | list[str] | tuple[str, ...],
 ) -> list[str]:
     """Rebuild the governed-table and current table-holder snapshots.
 
-    A holder is a USER or GROUP assignment whose value covers the table's ``access_path``
-    tag value: equal to it, or a dotted prefix of it (``finance`` covers ``finance.budget``).
+    A holder is a USER or GROUP assignment whose value covers the table's composed data-access
+    path: equal to it, or a dotted prefix of it (``finance`` covers ``finance.budget``).
     Wildcard (``*``) assignments are excluded because they do not name a single path.
     Group holders expand to the members captured in ``group_member_snapshot``.
     """
     t = tables.fqn
     identity = tables.identity_table
     keys = ", ".join(string_literal(k) for k in attribute_keys) or "''"
+    tag_keys = _normalized_access_keys(access_tag_key)
+    tag_in = ", ".join(string_literal(k) for k in tag_keys)
+    path_expr = _compose_tag_expr(tag_keys)
     return [
         f"DELETE FROM {t('governed_table_snapshot')}",
         f"""INSERT INTO {t("governed_table_snapshot")}
   (table_full_name, catalog_name, schema_name, table_name, tag_value, snapshot_date)
-SELECT lower(concat_ws('.', catalog_name, schema_name, table_name)), max(catalog_name), max(schema_name),
-  max(table_name), lower(max(tag_value)), current_date()
-FROM system.information_schema.table_tags
-WHERE tag_name = {string_literal(access_tag_key)}
-  AND tag_value IS NOT NULL
-  AND {catalog_filter("catalog_name", catalogs)}
-GROUP BY lower(concat_ws('.', catalog_name, schema_name, table_name))""",
+SELECT table_full_name, catalog_name, schema_name, table_name, lower(path_val), current_date()
+FROM (
+  SELECT lower(concat_ws('.', catalog_name, schema_name, table_name)) AS table_full_name,
+    max(catalog_name) AS catalog_name, max(schema_name) AS schema_name,
+    max(table_name) AS table_name, {path_expr} AS path_val
+  FROM system.information_schema.table_tags
+  WHERE lower(tag_name) IN ({tag_in})
+    AND tag_value IS NOT NULL
+    AND {catalog_filter("catalog_name", catalogs)}
+  GROUP BY lower(concat_ws('.', catalog_name, schema_name, table_name))
+) WHERE path_val IS NOT NULL""",
         f"DELETE FROM {t('table_access_snapshot')}",
         f"""INSERT INTO {t("table_access_snapshot")}
   (table_full_name, user_name, via_type, via_principal, held_value, snapshot_date)
@@ -439,7 +473,7 @@ class UsageRollup:
         *,
         group_concurrency: int = 8,
         expand_group_members: GroupMembersExpander | None = None,
-        access_tag_key: str = DEFAULT_ACCESS_TAG_KEY,
+        access_tag_key: str | list[str] | tuple[str, ...] = DEFAULT_ACCESS_TAG_KEY,
     ) -> None:
         self._sql = sql
         self._tables = tables
@@ -447,7 +481,7 @@ class UsageRollup:
         self._resolve_groups = resolve_groups
         self._group_concurrency = group_concurrency
         self._expand_group_members = expand_group_members
-        self._access_tag_key = access_tag_key
+        self._access_tag_keys = _normalized_access_keys(access_tag_key)
 
     def run(
         self,
@@ -504,14 +538,14 @@ class UsageRollup:
         result.users_resolved = self._refresh_group_membership(today)
         for statement in refresh_exempt_sql(self._tables):
             self._sql.execute(statement)
-        for statement in aggregate_sql(self._tables, catalogs):
+        for statement in aggregate_sql(self._tables, catalogs, self._access_tag_keys):
             self._sql.execute(statement, params)
         for statement in access_snapshot_sql(self._tables):
             self._sql.execute(statement)
         if self._expand_group_members is not None:
             keys = self._access_attribute_keys()
             result.access_groups = self._refresh_group_members(keys, today)
-            for statement in access_holder_sql(self._tables, catalogs, keys, self._access_tag_key):
+            for statement in access_holder_sql(self._tables, catalogs, keys, self._access_tag_keys):
                 self._sql.execute(statement)
         for statement in retention_sql(self._tables):
             self._sql.execute(statement)
@@ -583,7 +617,7 @@ WHERE upper(a.principal_type) = 'USER' AND {_active_assignments()}"""
             except ValueError:
                 tags = [raw]
             attribute_key = str(row.get("attribute_key") or "")
-            if is_data_access_definition(attribute_key, [str(tag) for tag in tags], self._access_tag_key):
+            if is_data_access_definition(attribute_key, [str(tag) for tag in tags], self._access_tag_keys):
                 keys.add(attribute_key)
         return sorted(key for key in keys if key)
 

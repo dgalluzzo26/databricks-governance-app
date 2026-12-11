@@ -24,6 +24,7 @@ from backend.app.clients.workspace import WorkspaceClientFactory
 from backend.app.core.concurrency import run_parallel
 from backend.app.core.config import AppConfig
 from backend.app.core.errors import InvalidRequestError, NotFoundError
+from backend.app.models.data_access import compose_access_path
 from backend.app.models.access_explorer import (
     AnalyzeTableRequest,
     ApproverPreview,
@@ -90,12 +91,14 @@ def _require_identifier(value: str, label: str) -> str:
     return name
 
 
-_BASE_TAG_KEYS = ("access_path", "sensitivity", "row_filter")
+_BASE_TAG_KEYS = ("sensitivity", "row_filter")
 
 
-def _tag_keys(mask_rule_key: str, data_type_key: str) -> tuple[str, ...]:
-    """Governed tag names the explorer reads; the mask rule and data type keys come from settings."""
-    return (*_BASE_TAG_KEYS, mask_rule_key, data_type_key)
+def _tag_keys(
+    mask_rule_key: str, data_type_key: str, access_keys: tuple[str, ...] = ("access_path",)
+) -> tuple[str, ...]:
+    """Governed tag names the explorer reads; access, mask rule, and data type keys come from settings."""
+    return tuple(dict.fromkeys((*access_keys, *_BASE_TAG_KEYS, mask_rule_key, data_type_key)))
 
 
 class _ColumnSource(NamedTuple):
@@ -358,10 +361,11 @@ class AccessExplorerService:
         _require_identifier(schema, "schema")
         _require_identifier(table, "table")
         self._require_enrolled_catalog(catalog)
-        access_key, review_key, review_value = self._access_tag_keys()
+        access_keys, review_key, review_value, separator = self._access_tag_keys()
+        obj_tag_keys = {*access_keys, review_key}
         table_type, columns, table_column_tags, object_tags = self._cached(
-            ("table-analysis", f"{catalog}.{schema}.{table}".lower(), access_key, review_key),
-            lambda: self._load_table_metadata(catalog, schema, table, {access_key, review_key}),
+            ("table-analysis", f"{catalog}.{schema}.{table}".lower(), access_keys, review_key),
+            lambda: self._load_table_metadata(catalog, schema, table, obj_tag_keys),
         )
         is_view = table_type == "VIEW"
 
@@ -426,7 +430,7 @@ class AccessExplorerService:
             f"{catalog}.{schema}.{table}",
             held,
             tags=object_tags,
-            keys=(access_key, review_key, review_value),
+            keys=(access_keys, review_key, review_value, separator),
             user=user,
         )
         if dac is not None:
@@ -658,17 +662,17 @@ class AccessExplorerService:
         Returns:
             A suggestion when the object is eligible; None otherwise.
         """
-        access_key, review_key, review_value = keys or self._access_tag_keys()
+        access_keys, review_key, review_value, separator = keys or self._access_tag_keys()
         if tags is None:
-            tags = self._object_tags(level, full_name, {access_key, review_key})
-        access_value = tags.get(access_key)
+            tags = self._object_tags(level, full_name, {*access_keys, review_key})
+        access_value = compose_access_path(tags, access_keys, separator)
         if not access_value:
             return None
         if (tags.get(review_key) or "").lower() != review_value:
             return None
-        # Identity key may differ from the UC tag (e.g. key=data_access, tag=access_path).
-        definition = self._definition_for_access_tag(access_key)
-        attribute_key = (definition.key if definition is not None else access_key).lower()
+        # Identity key may differ from the UC tag(s) (e.g. key=data_access, tags=domain+subdomain).
+        definition = self._definition_for_access_tag()
+        attribute_key = (definition.key if definition is not None else access_keys[0]).lower()
         held_values = {v.lower() for v in held.get(attribute_key, set())}
         already_by_attr = access_value.lower() in held_values or any(
             access_value.lower().startswith(f"{h}.") for h in held_values
@@ -716,9 +720,10 @@ class AccessExplorerService:
             label = "subscription" if len(via_subscriptions) == 1 else "subscriptions"
             reason = f"You already have access via {label} {', '.join(via_subscriptions)}"
         elif definition is None:
+            joined_tags = ", ".join(access_keys)
             reason = (
                 f"{level.title()} is tagged {access_value}, but no Identity attribute is linked "
-                f"to governed tag '{access_key}' — create or edit a definition under "
+                f"to governed tag '{joined_tags}' — create or edit a definition under "
                 "Identity → Definitions"
             )
         elif requestable:
@@ -749,7 +754,10 @@ class AccessExplorerService:
 
     def _column_tags_for_table(self, catalog: str, schema: str, table: str) -> dict[str, dict[str, str]]:
         """Read explorer-relevant column tags for one table or view, keyed by column name."""
-        tag_in_list = ", ".join(string_literal(k) for k in _tag_keys(*self._mask_rules.tag_keys()))
+        access_keys = self._access_tag_keys()[0]
+        tag_in_list = ", ".join(
+            string_literal(k) for k in _tag_keys(*self._mask_rules.tag_keys(), access_keys)
+        )
         tag_rows = self._sql.query(
             f"""
             SELECT column_name, tag_name, tag_value
@@ -889,23 +897,26 @@ class AccessExplorerService:
         ]
 
     def _column_tag_map(self, raw: dict[str, str]) -> ColumnTagMap:
-        """Column tags read from a lower-case tag dict, using the configured mask rule and data type keys."""
+        """Column tags read from a lower-case tag dict, using configured access, mask rule, and data type keys."""
         mask_rule_key, data_type_key = self._mask_rules.tag_keys()
+        access_keys, _review_key, _review_value, separator = self._access_tag_keys()
         return ColumnTagMap(
-            sensitivity_category=raw.get("access_path"),
+            sensitivity_category=compose_access_path(raw, access_keys, separator),
             sensitivity=raw.get("sensitivity"),
             mask_rule=raw.get(mask_rule_key),
             data_type=raw.get(data_type_key),
             row_filter=raw.get("row_filter"),
         )
 
-    def _access_tag_keys(self) -> tuple[str, str, str]:
-        """Return the lower-cased data-access tag key, review tag key, and review value."""
+    def _access_tag_keys(self) -> tuple[tuple[str, ...], str, str, str]:
+        """Return ``(access_tag_keys, review_tag_key, review_tag_value, hierarchy_separator)``."""
         settings = self._data_access.get_settings().settings if self._data_access is not None else None
+        keys = tuple(k.lower() for k in (settings.access_tag_keys if settings else ["access_path"]))
         return (
-            (settings.access_tag_key if settings else "access_path").lower(),
+            keys,
             (settings.review_tag_key if settings else "data_governance_status").lower(),
             (settings.review_tag_value if settings else "ready").strip().lower(),
+            settings.hierarchy_separator if settings else ".",
         )
 
     def _cached(self, key: tuple, loader: Callable[[], T]) -> T:
@@ -939,8 +950,8 @@ class AccessExplorerService:
                 f"Catalog '{catalog}' is not enrolled (missing '{tag_key}' catalog tag)"
             )
 
-    def _definition_for_access_tag(self, access_tag_key: str):
-        """Find the Identity attribute whose key or governed tags match ``access_tag_key``."""
+    def _definition_for_access_tag(self, access_tag_key: str | None = None):
+        """Find the Identity attribute whose key or governed tags match the configured data-access tag(s)."""
         return self._identity.find_data_access_definition(access_tag_key)
 
     def _object_tags(self, level: str, full_name: str, keys: set[str]) -> dict[str, str]:

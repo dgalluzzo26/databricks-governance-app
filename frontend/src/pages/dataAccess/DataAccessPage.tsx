@@ -541,18 +541,19 @@ function SettingsCard(props: {
       >
         <div className={styles.formGrid}>
           <label className={styles.field}>
-            <span className={styles.label}>Access tag</span>
+            <span className={styles.label}>Access tag(s)</span>
             <input
               className={styles.input}
-              value={form.accessTagKey}
+              value={
+                form.accessTagKeys?.length ? form.accessTagKeys.join(", ") : form.accessTagKey
+              }
               readOnly
               aria-readonly="true"
               title="Set by the Identity data-access definition"
             />
             <span className={styles.muted}>
-              From the{" "}
-              <Link to="/identity?tab=definitions">Identity data-access definition</Link>. Not
-              editable here.
+              Ordered tags composed into the access path, from the{" "}
+              <Link to="/identity?tab=definitions">Identity data-access definition</Link>.
             </span>
           </label>
           <label className={styles.field}>

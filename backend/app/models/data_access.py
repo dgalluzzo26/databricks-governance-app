@@ -6,9 +6,34 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import Field, computed_field, field_validator
+from pydantic import Field, computed_field, field_validator, model_validator
 
 from backend.app.models.base import ApiModel
+
+
+def compose_access_path(
+    tags: dict[str, str],
+    keys: list[str] | tuple[str, ...],
+    sep: str = ".",
+) -> str | None:
+    """Compose a hierarchical access path from ordered tag keys on one object.
+
+    Walks ``keys`` in order and collects contiguous non-empty values starting at the root
+    key. For example, with ``keys=['domain', 'subdomain']``:
+      - ``{'domain': 'finance', 'subdomain': 'grants'}`` -> ``'finance.grants'``
+      - ``{'domain': 'finance'}`` -> ``'finance'``
+      - ``{'subdomain': 'grants'}`` -> ``None`` (missing root key)
+    With ``keys=['access_path']`` it simply returns ``tags.get('access_path')``.
+    """
+    if not keys:
+        return None
+    parts: list[str] = []
+    for key in keys:
+        val = (tags.get(key.lower()) or tags.get(key) or "").strip()
+        if not val:
+            break
+        parts.append(val)
+    return sep.join(parts) if parts else None
 
 MIN_SYNC_INTERVAL_MINUTES = 5
 DEFAULT_SYNC_INTERVAL_MINUTES = 15
@@ -81,6 +106,7 @@ class DataAccessSettings(ApiModel):
     """
 
     access_tag_key: str = "access_path"
+    access_tag_keys: list[str] = Field(default_factory=list)
     review_tag_key: str = "data_governance_status"
     review_tag_value: str = "ready"
     # Governed tags that pick the mask rule and carry the data type used to route sensitivity
@@ -142,6 +168,23 @@ class DataAccessSettings(ApiModel):
         if len(text) != 1:
             raise ValueError("hierarchy_separator must be a single character")
         return text
+
+    @model_validator(mode="after")
+    def _sync_access_tag_keys(self) -> DataAccessSettings:
+        """Keep ``access_tag_keys`` (ordered multi-tag path) and legacy ``access_tag_key`` in sync."""
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for raw in self.access_tag_keys:
+            cleaned = (raw or "").strip()
+            if cleaned and cleaned.lower() not in seen:
+                seen.add(cleaned.lower())
+                normalized.append(cleaned)
+        if normalized:
+            self.access_tag_keys = normalized
+            self.access_tag_key = normalized[0]
+        else:
+            self.access_tag_keys = [self.access_tag_key]
+        return self
 
     @field_validator("interval_minutes")
     @classmethod

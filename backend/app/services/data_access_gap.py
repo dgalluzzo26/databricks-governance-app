@@ -15,6 +15,7 @@ from backend.app.models.data_access import (
     DataAccessSettings,
     MembershipAction,
     PlannedGrant,
+    compose_access_path,
 )
 from backend.app.models.data_access_pending import (
     GapItem,
@@ -189,7 +190,7 @@ def snapshot_from_tags(settings: DataAccessSettings, tags: list[TagRow]) -> list
     Returns:
         Snapshot rows sorted by full name.
     """
-    access_key = settings.access_tag_key.lower()
+    access_keys = [k.lower() for k in settings.access_tag_keys]
     review_key = settings.review_tag_key.lower()
     review_value = settings.review_tag_value.strip().lower()
     by_table: dict[str, dict[str, str]] = defaultdict(dict)
@@ -202,7 +203,7 @@ def snapshot_from_tags(settings: DataAccessSettings, tags: list[TagRow]) -> list
         by_table[key][row.tag_name.strip().lower()] = row.tag_value.strip()
     rows = []
     for key, tags_on in by_table.items():
-        access = tags_on.get(access_key)
+        access = compose_access_path(tags_on, access_keys, settings.hierarchy_separator)
         if not access:
             continue
         reviewed = (tags_on.get(review_key) or "").lower() == review_value

@@ -16,11 +16,16 @@ export function isSensitivityDefinition(item: DefinitionLike): boolean {
   );
 }
 
-export function isDataAccessDefinition(item: DefinitionLike, accessTagKey: string): boolean {
-  const access = accessTagKey.trim().toLowerCase();
-  if (!access || isSensitivityDefinition(item)) return false;
-  return (
-    item.key.toLowerCase() === access ||
-    item.governedTagKeys.some((tag) => tag.toLowerCase() === access)
-  );
+export function isDataAccessDefinition(
+  item: DefinitionLike,
+  accessTagKey: string | string[],
+): boolean {
+  const needles = (Array.isArray(accessTagKey) ? accessTagKey : [accessTagKey])
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+  if (!needles.length || isSensitivityDefinition(item)) return false;
+  const tagSet = new Set(item.governedTagKeys.map((tag) => tag.toLowerCase()));
+  const keyLower = item.key.toLowerCase();
+  if (keyLower === "data_access" && needles.some((n) => tagSet.has(n))) return true;
+  return keyLower === needles[0] || needles.every((n) => tagSet.has(n));
 }

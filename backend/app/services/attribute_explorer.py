@@ -19,7 +19,7 @@ from backend.app.models.attribute_explorer import (
     GroupMembersResult,
     UnlockedTable,
 )
-from backend.app.models.data_access import DataAccessSettings
+from backend.app.models.data_access import DataAccessSettings, compose_access_path
 from backend.app.models.identity_attribute import AttributeAssignmentFilter, ValueSource
 from backend.app.models.principal import PrincipalKind
 from backend.app.models.user import CurrentUser
@@ -152,9 +152,15 @@ class AttributeExplorerService:
             group = group_name(settings.group_prefix, value)
             tables = self._tables(settings, value, separator)
             known = {t.tag_value for t in tables} | {value}
+            by_obj: dict[tuple[str, str], dict[str, str]] = {}
             for row in self._data_access.load_tags_public(settings):
-                if row.tag_name.strip().lower() == settings.access_tag_key.lower() and row.tag_value:
-                    known.add(row.tag_value.strip())
+                by_obj.setdefault((row.level, row.full_name.lower()), {})[
+                    row.tag_name.strip().lower()
+                ] = row.tag_value.strip()
+            for obj_tags in by_obj.values():
+                composed = compose_access_path(obj_tags, settings.access_tag_keys, separator)
+                if composed:
+                    known.add(composed)
             parent_val = parent_value(value, separator, known)
             parent = group_name(settings.group_prefix, parent_val) if parent_val else None
         elif kind == AttributeExplorerKind.SENSITIVITY:
@@ -214,7 +220,7 @@ class AttributeExplorerService:
         """Map an attribute key to explorer kind."""
         if key.lower() == SENSITIVITY_ATTRIBUTE_KEY:
             return AttributeExplorerKind.SENSITIVITY
-        data_access = self._identity.find_data_access_definition(settings.access_tag_key)
+        data_access = self._identity.find_data_access_definition()
         if data_access is not None and key.lower() == data_access.key.lower():
             return AttributeExplorerKind.DATA_ACCESS
         if value_source != ValueSource.GOVERNED_TAGS:
@@ -299,7 +305,7 @@ class AttributeExplorerService:
 
     def _tables(self, settings: DataAccessSettings, value: str, separator: str) -> list[UnlockedTable]:
         """Reviewed tables tagged with ``value`` or a descendant path."""
-        access_key = settings.access_tag_key.lower()
+        access_keys = [k.lower() for k in settings.access_tag_keys]
         review_key = settings.review_tag_key.lower()
         review_value = settings.review_tag_value.strip().lower()
         value_l = value.lower()
@@ -314,7 +320,7 @@ class AttributeExplorerService:
 
         tables: list[UnlockedTable] = []
         for tags in by_object.values():
-            access = tags.get(access_key)
+            access = compose_access_path(tags, access_keys, separator)
             if not access:
                 continue
             if (tags.get(review_key) or "").lower() != review_value:
@@ -341,12 +347,17 @@ class AttributeExplorerService:
         """Columns whose sensitivity path equals ``value`` or is a descendant of it."""
         if not self._sql.configured:
             return []
+        from backend.app.clients.sql import string_literal
+
+        settings = self._data_access.get_settings().settings
+        access_keys = [k.lower() for k in settings.access_tag_keys]
+        in_sql = ", ".join(string_literal(k) for k in (*access_keys, "sensitivity"))
         value_l = value.lower()
         try:
             rows = self._sql.query(
                 "SELECT catalog_name, schema_name, table_name, column_name, tag_name, tag_value "
                 "FROM system.information_schema.column_tags "
-                "WHERE lower(tag_name) IN ('access_path', 'sensitivity') "
+                f"WHERE lower(tag_name) IN ({in_sql}) "
                 f"LIMIT {_SENSITIVITY_TAG_LIMIT}"
             )
         except Exception as exc:  # noqa: BLE001 — inventory is best-effort for analyze
@@ -368,7 +379,7 @@ class AttributeExplorerService:
 
         out: list[UnlockedTable] = []
         for (catalog, schema, table, column), tags in by_column.items():
-            category = tags.get("access_path", "").strip()
+            category = compose_access_path(tags, access_keys, settings.hierarchy_separator)
             sensitivity = tags.get("sensitivity", "").strip()
             if not category or not sensitivity:
                 continue

@@ -153,15 +153,19 @@ class IdentityAttributeService:
             raise NotFoundError(f"Attribute definition '{key}' was not found")
         return self._enrich(definition)
 
-    def access_tag_key(self) -> str:
-        """Return the configured data-access UC tag key (default ``access_path``)."""
+    def access_tag_keys(self) -> list[str]:
+        """Return the ordered data-access UC tag keys (e.g. ``['domain', 'subdomain']`` or ``['access_path']``)."""
         raw = self._storage.settings.get_all().get(_DATA_ACCESS_SETTINGS_KEY)
         if not raw:
-            return _DEFAULT_ACCESS_TAG_KEY
+            return [_DEFAULT_ACCESS_TAG_KEY]
         try:
-            return DataAccessSettings.model_validate(raw).access_tag_key.lower()
+            return [k.lower() for k in DataAccessSettings.model_validate(raw).access_tag_keys]
         except Exception:  # noqa: BLE001
-            return _DEFAULT_ACCESS_TAG_KEY
+            return [_DEFAULT_ACCESS_TAG_KEY]
+
+    def access_tag_key(self) -> str:
+        """Return the primary (root) configured data-access UC tag key (default ``access_path``)."""
+        return self.access_tag_keys()[0]
 
     def managed_group_prefix(self) -> str:
         """Return the Data Access managed-group prefix (default ``dac_``)."""
@@ -191,21 +195,21 @@ class IdentityAttributeService:
         return self._enrich(definition) if definition is not None else None
 
     def find_data_access_definition(self, access_tag_key: str | None = None) -> AttributeDefinition | None:
-        """Return the definition linked to the data-access UC tag, if any.
+        """Return the definition linked to the data-access UC tag(s), if any.
 
-        Matches by attribute key or ``governed_tag_keys`` equal to the access tag.
+        Matches by attribute key or ``governed_tag_keys`` matching the configured access tag(s).
 
         Args:
-            access_tag_key: Tag to match; defaults to Data Access settings.
+            access_tag_key: Optional single tag override; defaults to Data Access settings.
 
         Returns:
             The enriched definition, or None when unset.
         """
-        needle = (access_tag_key or self.access_tag_key()).strip().lower()
-        if not needle:
+        needles = [access_tag_key.strip().lower()] if access_tag_key else self.access_tag_keys()
+        if not needles:
             return None
         for item in self._storage.identity_attributes.list_definitions():
-            if is_data_access_definition(item.key, item.governed_tag_keys, needle):
+            if is_data_access_definition(item.key, item.governed_tag_keys, needles):
                 return self._enrich(item)
         return None
 
@@ -314,7 +318,14 @@ class IdentityAttributeService:
             updated_by=actor.user_name,
             updated_at=now,
         )
-        saved = self._enrich(repo.upsert_definition(definition))
+        saved_raw = repo.upsert_definition(definition)
+        if (
+            saved_raw.key.lower() == "data_access"
+            and saved_raw.value_source == ValueSource.GOVERNED_TAGS
+            and saved_raw.governed_tag_keys
+        ):
+            self._sync_data_access_settings_tags(saved_raw.governed_tag_keys, actor.user_name)
+        saved = self._enrich(saved_raw)
         self._mirror_definition(saved)
         self._audit(
             "identity_attribute_definition.upserted",
@@ -844,19 +855,16 @@ class IdentityAttributeService:
             raise InvalidRequestError(
                 "Create a data-access definition first so sensitivity can inherit its access tag"
             )
-        access_tag = next(
-            (tag for tag in data_access.governed_tag_keys if tag.strip()),
-            self.access_tag_key(),
-        )
-        access_l = access_tag.strip().lower()
-        others = [tag for tag in tag_keys if tag.strip().lower() != access_l]
+        access_tags = [tag for tag in data_access.governed_tag_keys if tag.strip()] or self.access_tag_keys()
+        access_lower = {tag.strip().lower() for tag in access_tags}
+        others = [tag for tag in tag_keys if tag.strip().lower() not in access_lower]
         if not others:
             others = [SENSITIVITY_TAG_KEY]
         if len(others) != 1:
             raise InvalidRequestError(
-                "Sensitivity definitions pick one tag; the data-access access tag is added automatically"
+                "Sensitivity definitions pick one tag; the data-access access tag(s) are added automatically"
             )
-        return [access_tag, others[0]]
+        return [*access_tags, others[0]]
 
     def _enforce_purpose_uniqueness(
         self,
@@ -880,18 +888,23 @@ class IdentityAttributeService:
                 when editing a data-access definition would drop the access tag.
         """
         attr_key = (key or "").strip().lower()
-        access_tag = self.access_tag_key()
+        access_tags = self.access_tag_keys()
         tags_lower = {tag.lower() for tag in tag_keys}
-        links_access_tag = is_data_access_definition(attr_key, tag_keys, access_tag)
+        links_access_tag = is_data_access_definition(attr_key, tag_keys, access_tags)
 
         if attr_key == SENSITIVITY_ATTRIBUTE_KEY:
             # Key uniqueness already prevents a second sensitivity row; nothing else to do.
             return
 
-        if links_access_tag or attr_key == access_tag:
-            if access_tag not in tags_lower:
-                raise InvalidRequestError(f"Data-access definitions must include governed tag '{access_tag}'")
-            current = self.find_data_access_definition(access_tag)
+        if links_access_tag or attr_key == access_tags[0]:
+            missing = [t for t in access_tags if t not in tags_lower]
+            if missing and attr_key != "data_access":
+                raise InvalidRequestError(
+                    f"Data-access definitions must include governed tag(s): {', '.join(access_tags)}"
+                )
+            if not tag_keys:
+                raise InvalidRequestError("Data-access definitions must include at least one governed tag")
+            current = self.find_data_access_definition()
             if current is not None and current.key.lower() != attr_key:
                 raise InvalidRequestError(
                     f"A data-access definition already exists as '{current.key}'. "
@@ -899,11 +912,48 @@ class IdentityAttributeService:
                 )
             return
 
-        # Editing the existing data-access def must not drop the access tag.
-        if existing is not None and any(tag.lower() == access_tag for tag in existing.governed_tag_keys):
+        # Editing the existing data-access def must keep at least one governed tag;
+        # non-'data_access' keys must keep the configured access tag(s).
+        if existing is not None and is_data_access_definition(
+            existing.key, existing.governed_tag_keys, access_tags
+        ):
+            if attr_key == "data_access" and tag_keys:
+                return
             raise InvalidRequestError(
-                f"Data-access definition '{existing.key}' must keep governed tag '{access_tag}'"
+                f"Data-access definition '{existing.key}' must keep governed tag(s): {', '.join(access_tags)}"
             )
+
+    def _sync_data_access_settings_tags(self, tag_keys: list[str], actor: str) -> None:
+        """Keep DataAccessSettings.access_tag_keys and sensitivity definition aligned with data_access."""
+        cleaned = [k.strip() for k in tag_keys if k and k.strip()]
+        if not cleaned:
+            return
+        raw = self._storage.settings.get_all().get(_DATA_ACCESS_SETTINGS_KEY)
+        try:
+            current = DataAccessSettings.model_validate(raw) if raw else DataAccessSettings()
+        except Exception:  # noqa: BLE001
+            current = DataAccessSettings()
+        if [k.lower() for k in current.access_tag_keys] != [k.lower() for k in cleaned]:
+            updated = current.model_copy(
+                update={"access_tag_key": cleaned[0], "access_tag_keys": cleaned}
+            )
+            self._storage.settings.put_many(
+                {_DATA_ACCESS_SETTINGS_KEY: updated.model_dump(mode="json")}, actor
+            )
+        sens = self._storage.identity_attributes.get_definition(SENSITIVITY_ATTRIBUTE_KEY)
+        if sens is not None and sens.value_source == ValueSource.GOVERNED_TAGS:
+            old_access = {k.lower() for k in current.access_tag_keys} | {k.lower() for k in cleaned}
+            leaf = next(
+                (t for t in sens.governed_tag_keys if t.lower() not in old_access),
+                SENSITIVITY_TAG_KEY,
+            )
+            next_sens_tags = [*cleaned, leaf]
+            if [k.lower() for k in sens.governed_tag_keys] != [k.lower() for k in next_sens_tags]:
+                updated_sens = sens.model_copy(
+                    update={"governed_tag_keys": next_sens_tags, "updated_by": actor}
+                )
+                self._storage.identity_attributes.upsert_definition(updated_sens)
+                self._mirror_definition(self._enrich(updated_sens))
 
     def _enrich(self, definition: AttributeDefinition) -> AttributeDefinition:
         """Return a copy of the definition with its effective allowed values.
@@ -942,29 +992,89 @@ class IdentityAttributeService:
             )
         return definition.model_copy(update={"governed_tag_keys": tag_keys, "allowed_values": values})
 
+    def _composed_access_paths(self, access_keys: list[str]) -> list[str]:
+        """Return valid hierarchical paths for multi-tag data access (e.g. ``['domain', 'subdomain']``).
+
+        Starts with all root values from ``access_keys[0]`` and adds every contiguous
+        dotted combination actually tagged on Unity Catalog schemas/tables so invalid
+        cross-products (like ``people.grants``) are never suggested.
+        """
+        values: list[str] = []
+        seen: set[str] = set()
+        for root_val in self._governed_tags.get_tag(access_keys[0]).values:
+            if root_val and root_val.lower() not in seen:
+                seen.add(root_val.lower())
+                values.append(root_val)
+
+        if len(access_keys) < 2 or self._sql is None:
+            return values
+
+        from backend.app.clients.sql import string_literal
+
+        keys_l = [k.lower() for k in access_keys]
+        in_sql = ", ".join(string_literal(k) for k in keys_l)
+        try:
+            rows = self._sql.query(
+                f"""
+                SELECT level_id, tag_name, tag_value FROM (
+                  SELECT concat_ws('.', catalog_name, schema_name) AS level_id,
+                         lower(tag_name) AS tag_name, tag_value
+                  FROM system.information_schema.schema_tags
+                  WHERE lower(tag_name) IN ({in_sql})
+                  UNION ALL
+                  SELECT concat_ws('.', catalog_name, schema_name, table_name) AS level_id,
+                         lower(tag_name) AS tag_name, tag_value
+                  FROM system.information_schema.table_tags
+                  WHERE lower(tag_name) IN ({in_sql})
+                )
+                """
+            )
+        except Exception:  # noqa: BLE001 - fall back to root values when SQL is unavailable
+            return values
+
+        by_obj: dict[str, dict[str, str]] = {}
+        for row in rows:
+            oid = str(row.get("level_id") or "")
+            k = str(row.get("tag_name") or "").lower()
+            v = str(row.get("tag_value") or "").strip()
+            if oid and k and v:
+                by_obj.setdefault(oid, {})[k] = v
+
+        discovered: list[str] = []
+        for tag_map in by_obj.values():
+            parts: list[str] = []
+            for k in keys_l:
+                v = tag_map.get(k)
+                if not v:
+                    break
+                parts.append(v)
+                path = ".".join(parts)
+                if path.lower() not in seen:
+                    seen.add(path.lower())
+                    discovered.append(path)
+        values.extend(sorted(discovered, key=str.lower))
+        return values
+
     def _allowed_values_for_tags(self, tag_keys: list[str]) -> list[str]:
         """Resolve assignment vocabulary from governed tags.
 
-        When a definition binds both ``access_path`` and ``sensitivity``,
-        allowed values are category prefixes plus composed ``category.leaf`` paths
-        so one ``sensitivity`` attribute can hold hierarchical grants.
-
-        Args:
-            tag_keys: Governed tag keys bound to the definition.
-
-        Returns:
-            The allowed values, de-duplicated in tag order.
-
-        Raises:
-            InvalidRequestError: If a tag does not exist.
-            UpstreamError: If tag policies cannot be read.
+        Supports both single-tag access (e.g. ``['access_path']``) and ordered multi-tag
+        access (e.g. ``['domain', 'subdomain']``). When a sensitivity tag is also bound,
+        composes ``<access_path>.<sensitivity>`` paths from the resolved access paths.
         """
         key_set = {tag.lower() for tag in tag_keys}
-        access_tag = self.access_tag_key().strip().lower()
-        access_orig = next((tag for tag in tag_keys if tag.lower() == access_tag), access_tag)
-        other = [tag for tag in tag_keys if tag.lower() != access_tag]
-        if access_tag in key_set and other:
-            categories = self._governed_tags.get_tag(access_orig).values
+        access_keys = self.access_tag_keys()
+        access_set = {k.lower() for k in access_keys}
+        present_access = [tag for tag in tag_keys if tag.lower() in access_set]
+        other = [tag for tag in tag_keys if tag.lower() not in access_set]
+
+        if len(present_access) == len(access_keys) and access_keys:
+            if len(access_keys) == 1:
+                categories = self._governed_tags.get_tag(present_access[0]).values
+            else:
+                categories = self._composed_access_paths(present_access)
+            if not other:
+                return categories
             leaves = self._governed_tags.get_tag(other[0]).values
             values: list[str] = []
             seen: set[str] = set()

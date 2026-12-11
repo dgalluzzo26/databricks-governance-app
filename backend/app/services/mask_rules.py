@@ -134,6 +134,17 @@ class MaskRuleService:
         self._policy_exceptions = policy_exceptions
         self._bootstrap_lock = threading.Lock()
 
+    def access_tag_keys(self) -> list[str]:
+        """Ordered data-access governed tag keys from saved Data access settings."""
+        raw = self._storage.settings.get_all().get("data_access")
+        if not raw:
+            return ["access_path"]
+        try:
+            saved = DataAccessSettings.model_validate(raw)
+        except ValidationError:
+            return ["access_path"]
+        return [k.lower() for k in saved.access_tag_keys]
+
     def tag_keys(self) -> tuple[str, str]:
         """Governed tag keys ``(mask_rule, data_type)`` from the saved Data access settings.
 
@@ -803,12 +814,17 @@ class MaskRuleService:
         """Recreate the metastore column-mask policy for non-geo sensitivity-tagged columns.
 
         Applies ``mask_variant`` to ``account users`` (minus EXCEPT principals) on columns
-        tagged with ``access_path``, ``sensitivity``, and a non-geo ``data_type``,
-        only within catalogs carrying the enrollment tag.
+        tagged with the configured data-access tag(s), ``sensitivity``, and a non-geo
+        ``data_type``, only within catalogs carrying the enrollment tag.
         """
         name = self._config.mask_variant_policy_name
         when_clause, except_clause = self._policy_scope_clauses()
         mask_rule, data_type = (_sql_tag(key) for key in self.tag_keys())
+        access_tags = [_sql_tag(key) for key in self.access_tag_keys()]
+        root_access_tag = access_tags[0]
+        using_access = ",\n              ".join(
+            f"get_column_tag_value(c, '{tag}')" for tag in access_tags
+        )
         self._sql.execute(
             f"""
             CREATE OR REPLACE POLICY {name} ON METASTORE
@@ -818,7 +834,7 @@ class MaskRuleService:
             FOR TABLES
             {when_clause}
             MATCH COLUMNS (
-              has_tag('access_path')
+              has_tag('{root_access_tag}')
               AND has_tag('sensitivity')
               AND has_tag('{data_type}')
               AND NOT has_tag_value('{data_type}', 'geometry')
@@ -826,7 +842,7 @@ class MaskRuleService:
             ) AS c
             ON COLUMN c
             USING COLUMNS (
-              get_column_tag_value(c, 'access_path'),
+              {using_access},
               get_column_tag_value(c, 'sensitivity'),
               get_column_tag_value(c, '{mask_rule}')
             )
@@ -850,6 +866,7 @@ class MaskRuleService:
         Both are app-owned: ``has_sensitivity`` reads the identity mirror, and
         ``mask_variant`` delegates to the freshly regenerated ``apply_mask_rule``.
         """
+        access_tags = self.access_tag_keys()
         self._sql.execute(
             abac_udfs.build_has_sensitivity_sql(
                 self.has_sensitivity_function_name, self.identity_mirror_table
@@ -860,6 +877,7 @@ class MaskRuleService:
                 self.function_name,
                 self.has_sensitivity_function_name,
                 self.apply_function_name,
+                access_tag_keys=access_tags,
             )
         )
 
@@ -870,10 +888,14 @@ class MaskRuleService:
         Each returns the value when the caller holds the required sensitivity path,
         otherwise ``NULL``. Types are SRID-qualified (see ``abac_udfs.GEO_KINDS``).
         """
+        access_tags = self.access_tag_keys()
         for kind in abac_udfs.GEO_KINDS:
             self._sql.execute(
                 abac_udfs.build_geo_mask_sql(
-                    kind, self._geo_function_name(kind), self.has_sensitivity_function_name
+                    kind,
+                    self._geo_function_name(kind),
+                    self.has_sensitivity_function_name,
+                    access_tag_keys=access_tags,
                 )
             )
 
@@ -881,12 +903,17 @@ class MaskRuleService:
     def _recreate_geo_policies(self) -> None:
         """Recreate the geometry and geography metastore column-mask policies.
 
-        Matches columns tagged with ``access_path``, ``sensitivity`` and the
-        corresponding ``data_type``; denied callers (``account users`` minus EXCEPT
+        Matches columns tagged with the configured data-access tag(s), ``sensitivity`` and
+        the corresponding ``data_type``; denied callers (``account users`` minus EXCEPT
         principals) get ``NULL``. Scoped to enrolled catalogs like the variant policy.
         """
         when_clause, except_clause = self._policy_scope_clauses()
         data_type = _sql_tag(self.tag_keys()[1])
+        access_tags = [_sql_tag(key) for key in self.access_tag_keys()]
+        root_access_tag = access_tags[0]
+        using_access = ",\n                  ".join(
+            f"get_column_tag_value(c, '{tag}')" for tag in access_tags
+        )
         for kind, name in (
             ("geometry", self._config.mask_geometry_policy_name),
             ("geography", self._config.mask_geography_policy_name),
@@ -900,13 +927,13 @@ class MaskRuleService:
                 FOR TABLES
                 {when_clause}
                 MATCH COLUMNS (
-                  has_tag('access_path')
+                  has_tag('{root_access_tag}')
                   AND has_tag('sensitivity')
                   AND has_tag_value('{data_type}', '{kind}')
                 ) AS c
                 ON COLUMN c
                 USING COLUMNS (
-                  get_column_tag_value(c, 'access_path'),
+                  {using_access},
                   get_column_tag_value(c, 'sensitivity')
                 )
                 """

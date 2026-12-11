@@ -29,6 +29,7 @@ from backend.app.models.identity_attribute import (
     UpsertAttributeDefinitionRequest,
     ValueSource,
 )
+from backend.app.models.data_access import compose_access_path
 from backend.app.models.row_filter import (
     AttachRowFilterRequest,
     RowFilterAttachment,
@@ -714,26 +715,36 @@ class RowFilterService:
         return allowed[path]
 
     def _nearest_access_path(self, catalog: str, schema: str, table: str) -> str | None:
-        """Nearest ``access_path`` tag on the table, then schema, then catalog."""
-        access_tag = self._identity.access_tag_key()
+        """Nearest composed data-access path on the table, then schema, then catalog."""
+        access_tags = self._identity.access_tag_keys()
+        in_sql = ", ".join(string_literal(k.lower()) for k in access_tags)
         rows = self._sql.query(
-            "SELECT 'table' AS kind, tag_value FROM system.information_schema.table_tags "
-            "WHERE catalog_name = :catalog AND schema_name = :schema AND table_name = :table "
-            "AND lower(tag_name) = lower(:tag) "
-            "UNION ALL "
-            "SELECT 'schema', tag_value FROM system.information_schema.schema_tags "
-            "WHERE catalog_name = :catalog AND schema_name = :schema "
-            "AND lower(tag_name) = lower(:tag) "
-            "UNION ALL "
-            "SELECT 'catalog', tag_value FROM system.information_schema.catalog_tags "
-            "WHERE catalog_name = :catalog AND lower(tag_name) = lower(:tag)",
-            {"catalog": catalog, "schema": schema, "table": table, "tag": access_tag},
+            f"SELECT 'table' AS kind, lower(tag_name) AS tag_name, tag_value "
+            f"FROM system.information_schema.table_tags "
+            f"WHERE catalog_name = :catalog AND schema_name = :schema AND table_name = :table "
+            f"AND lower(tag_name) IN ({in_sql}) "
+            f"UNION ALL "
+            f"SELECT 'schema', lower(tag_name), tag_value FROM system.information_schema.schema_tags "
+            f"WHERE catalog_name = :catalog AND schema_name = :schema "
+            f"AND lower(tag_name) IN ({in_sql}) "
+            f"UNION ALL "
+            f"SELECT 'catalog', lower(tag_name), tag_value FROM system.information_schema.catalog_tags "
+            f"WHERE catalog_name = :catalog AND lower(tag_name) IN ({in_sql})",
+            {"catalog": catalog, "schema": schema, "table": table},
         )
-        by_kind = {str(row.get("kind")): str(row.get("tag_value") or "") for row in rows}
+        by_kind: dict[str, dict[str, str]] = {"table": {}, "schema": {}, "catalog": {}}
+        for row in rows:
+            kind = str(row.get("kind") or "")
+            name = str(row.get("tag_name") or "").lower()
+            if not name and len(access_tags) == 1:
+                name = access_tags[0].lower()
+            val = str(row.get("tag_value") or "").strip()
+            if kind in by_kind and name and val:
+                by_kind[kind][name] = val
         for kind in ("table", "schema", "catalog"):
-            value = (by_kind.get(kind) or "").strip()
-            if value:
-                return value
+            composed = compose_access_path(by_kind[kind], access_tags)
+            if composed:
+                return composed
         return None
 
     def _audit(self, event_type: str, actor: str, payload: dict) -> None:

@@ -292,7 +292,7 @@ def test_rejects_second_data_access_definition(container) -> None:  # noqa: ANN0
     assert updated.description == "updated"
 
 
-def test_data_access_definition_must_keep_access_tag(container) -> None:  # noqa: ANN001
+def test_data_access_definition_updates_access_tag_keys(container) -> None:  # noqa: ANN001
     service = _service(container)
     actor = _admin()
     service.upsert_definition(
@@ -302,14 +302,15 @@ def test_data_access_definition_must_keep_access_tag(container) -> None:  # noqa
         ),
         actor,  # type: ignore[arg-type]
     )
-    with pytest.raises(InvalidRequestError, match="must keep governed tag"):
-        service.upsert_definition(
-            UpsertAttributeDefinitionRequest(
-                key="data_access",
-                governed_tag_keys=["dga_domain"],
-            ),
-            actor,  # type: ignore[arg-type]
-        )
+    updated = service.upsert_definition(
+        UpsertAttributeDefinitionRequest(
+            key="data_access",
+            governed_tag_keys=["dga_domain"],
+        ),
+        actor,  # type: ignore[arg-type]
+    )
+    assert updated.governed_tag_keys == ["dga_domain"]
+    assert service.access_tag_keys() == ["dga_domain"]
 
 
 def test_find_sensitivity_definition(container) -> None:  # noqa: ANN001

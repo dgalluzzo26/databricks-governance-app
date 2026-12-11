@@ -953,7 +953,8 @@ def _materialize_table(
     else:
         table_tags = {
             "source_system": spec.source_system,
-            "access_path": spec.access_path,
+            "domain": spec.domain,
+            "subdomain": spec.subdomain,
             "access_level": spec.access_level,
             "data_governance_status": "ready",
         }
@@ -964,7 +965,8 @@ def _materialize_table(
     for col in spec.columns:
         col_tags: dict[str, str] = {}
         if col.sensitivity:
-            col_tags["access_path"] = spec.access_path
+            col_tags["domain"] = spec.domain
+            col_tags["subdomain"] = spec.subdomain
             col_tags["sensitivity"] = col.sensitivity
             col_tags["data_type"] = "string"
             if col.mask_rule:
@@ -985,7 +987,8 @@ def _materialize_table(
         )
         odp_tags = {
             "source_system": spec.source_system,
-            "access_path": spec.access_path,
+            "domain": spec.domain,
+            "subdomain": spec.subdomain,
             "access_level": spec.access_level,
             "data_governance_status": "ready",
         }
@@ -1019,22 +1022,20 @@ def main() -> None:
     w = WorkspaceClient(config=Config(profile=args.profile, retry_timeout_seconds=30))
     wh = args.warehouse_id
 
-    # Step 1: Update governed tag policies (access_path, source_system, access_level)
+    # Step 1: Update governed tag policies (domain, subdomain, source_system, access_level)
     print("\n==> Step 1: Updating governed tag policies")
-    ap_values: list[str] = []
-    for dom, subs in DOMAINS.items():
-        ap_values.append(dom)
-        ap_values.append(f"{dom}.all_data_types")
-        for sub in subs:
-            ap_values.append(f"{dom}.{sub}")
-    _ensure_tag_policy(w, "access_path", ap_values, "FEMA domain and domain.subdomain access paths")
+    domain_values = sorted(DOMAINS.keys())
+    subdomain_values = sorted({sub for subs in DOMAINS.values() for sub in subs} | {"all_data_types"})
+    _ensure_tag_policy(w, "domain", domain_values, "FEMA top-level business domain")
+    _ensure_tag_policy(w, "subdomain", subdomain_values, "FEMA plain business subdomain (composed with domain)")
     _ensure_tag_policy(w, "source_system", PILOT_SOURCE_SYSTEMS, "FEMADex source system identifier")
     _ensure_tag_policy(w, "access_level", ["enterprise", "restricted"], "Broadly shareable enterprise vs restricted")
 
-    # Step 2: Reconcile dga_* schemas (drop unused pruned subdomains, create the 4 new ones)
+    # Step 2: Reconcile dga_* schemas (drop unused pruned subdomains, tag all schemas with domain + subdomain)
     print("\n==> Step 2: Reconciling dga_* domain/subdomain schemas")
     for dom, subs in DOMAINS.items():
         cat = f"dga_{dom}"
+        _exec(w, wh, f"ALTER CATALOG `{cat}` SET TAGS ('domain' = '{dom}')")
         keep = set(subs) | {"all_data_types", "information_schema"}
         existing_schemas = {s.name for s in w.schemas.list(catalog_name=cat)}
         if "default" in existing_schemas:
@@ -1048,12 +1049,12 @@ def main() -> None:
         for sub in subs:
             if sub not in existing_schemas:
                 _exec(w, wh, f"CREATE SCHEMA IF NOT EXISTS `{cat}`.`{sub}`")
-                _exec(
-                    w,
-                    wh,
-                    f"ALTER SCHEMA `{cat}`.`{sub}` SET TAGS ('access_path' = '{dom}.{sub}')",
-                )
                 print(f"  {cat}: created new schema {sub}")
+            _exec(
+                w,
+                wh,
+                f"ALTER SCHEMA `{cat}`.`{sub}` SET TAGS ('domain' = '{dom}', 'subdomain' = '{sub}')",
+            )
 
     # Step 3: Create the 8 src_* catalogs with ssz, odp, data_products schemas & enroll them
     print("\n==> Step 3: Creating & enrolling 8 src_* catalogs (ssz / odp / data_products)")

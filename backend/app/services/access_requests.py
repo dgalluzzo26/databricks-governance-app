@@ -1051,15 +1051,15 @@ class AccessRequestService:
         return enriched.allowed_values
 
     def _sensitivity_category_values(self) -> list[str]:
-        """Return the ``access_path`` governed tag values.
+        """Return the configured data-access path values (single- or multi-tag).
 
         Raises:
-            InvalidRequestError: If the governed tag cannot be read.
+            InvalidRequestError: If the governed tag(s) cannot be read.
         """
         try:
-            return self._identity._governed_tags.get_tag("access_path").values  # noqa: SLF001
+            return self._identity._allowed_values_for_tags(self._identity.access_tag_keys())  # noqa: SLF001
         except Exception as exc:  # noqa: BLE001
-            raise InvalidRequestError(f"Could not load access_path values: {exc}") from exc
+            raise InvalidRequestError(f"Could not load access path values: {exc}") from exc
 
     def _require_pending(self, request_id: str) -> AccessRequest:
         """Load a request that must still be pending.

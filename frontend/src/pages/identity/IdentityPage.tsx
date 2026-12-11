@@ -1910,6 +1910,14 @@ function DefinitionsPanel() {
 
   const accessTagKey =
     dataAccessSettings.data?.settings.accessTagKey?.trim() || "access_path";
+  const accessTagKeys = useMemo(() => {
+    const keys = dataAccessSettings.data?.settings.accessTagKeys?.filter((k) => k.trim());
+    return keys && keys.length ? keys : [accessTagKey];
+  }, [dataAccessSettings.data?.settings.accessTagKeys, accessTagKey]);
+  const accessTagSet = useMemo(
+    () => new Set(accessTagKeys.map((k) => k.toLowerCase())),
+    [accessTagKeys],
+  );
 
   const [view, setView] = useState<DefinitionsView>("existing");
   const [purpose, setPurpose] = useState<DefinitionPurpose>("sensitivity");
@@ -1921,19 +1929,12 @@ function DefinitionsPanel() {
   const tags = useGovernedTags(tagSearch.trim() || undefined);
 
   const sensitivityDef = data?.definitions.find((item) => item.key.toLowerCase() === SENSITIVITY_KEY);
-  const dataAccessDef = data?.definitions.find((item) => isDataAccessDefinition(item, accessTagKey));
+  const dataAccessDef = data?.definitions.find((item) => isDataAccessDefinition(item, accessTagKeys));
   const purposeAlreadyExists =
     !editingKey && (purpose === "sensitivity" ? Boolean(sensitivityDef) : Boolean(dataAccessDef));
 
   /** Adds or removes a governed tag key from the selection. */
   const toggleTag = (tagKey: string) => {
-    if (
-      purpose === "data_access" &&
-      tagKey.toLowerCase() === accessTagKey.toLowerCase() &&
-      selectedTags.some((tag) => tag.toLowerCase() === accessTagKey.toLowerCase())
-    ) {
-      return;
-    }
     if (purpose === "sensitivity") {
       setSelectedTags([tagKey]);
       return;
@@ -1966,7 +1967,7 @@ function DefinitionsPanel() {
       setSelectedTags([SENSITIVITY_KEY]);
     } else {
       setKey(DEFAULT_DATA_ACCESS_KEY);
-      setSelectedTags([accessTagKey]);
+      setSelectedTags(accessTagKeys);
     }
   };
 
@@ -1998,11 +1999,8 @@ function DefinitionsPanel() {
       purpose === "sensitivity" ? SENSITIVITY_KEY : key.trim() || DEFAULT_DATA_ACCESS_KEY;
     const tagsForSave =
       purpose === "sensitivity"
-        ? selectedTags.filter((tag) => tag.toLowerCase() !== accessTagKey.toLowerCase()).slice(0, 1)
-        : purpose === "data_access" &&
-            !selectedTags.some((tag) => tag.toLowerCase() === accessTagKey.toLowerCase())
-          ? [accessTagKey, ...selectedTags]
-          : selectedTags;
+        ? selectedTags.filter((tag) => !accessTagSet.has(tag.toLowerCase())).slice(0, 1)
+        : selectedTags;
     await upsert.mutateAsync({
       key: resolvedKey,
       description: description.trim() || null,
@@ -2028,14 +2026,12 @@ function DefinitionsPanel() {
     setDescription(definition.description ?? "");
     if (nextPurpose === "sensitivity") {
       const sensitivityTags = definition.governedTagKeys.filter(
-        (tag) => tag.toLowerCase() !== accessTagKey.toLowerCase(),
+        (tag) => !accessTagSet.has(tag.toLowerCase()),
       );
       setSelectedTags(sensitivityTags.length ? [sensitivityTags[0] ?? SENSITIVITY_KEY] : [SENSITIVITY_KEY]);
     } else {
       setSelectedTags(
-        !definition.governedTagKeys.some((tag) => tag.toLowerCase() === accessTagKey.toLowerCase())
-          ? [accessTagKey, ...definition.governedTagKeys]
-          : definition.governedTagKeys,
+        definition.governedTagKeys.length ? definition.governedTagKeys : accessTagKeys,
       );
     }
     setView("create");
@@ -2058,8 +2054,6 @@ function DefinitionsPanel() {
     !purposeAlreadyExists &&
     selectedTags.length > 0 &&
     (purpose !== "sensitivity" || Boolean(dataAccessDef)) &&
-    (purpose !== "data_access" ||
-      selectedTags.some((tag) => tag.toLowerCase() === accessTagKey.toLowerCase())) &&
     (purpose === "sensitivity" || Boolean(key.trim()));
 
   return (
@@ -2190,8 +2184,8 @@ function DefinitionsPanel() {
               <span className={styles.label}>
                 Governed tags
                 {purpose === "data_access"
-                  ? ` (must include ${accessTagKey})`
-                  : " (pick the sensitivity tag; the data-access tag is added automatically)"}
+                  ? " (ordered tags composed into the access path, e.g. domain, subdomain)"
+                  : " (pick the sensitivity tag; data-access tag(s) are added automatically)"}
               </span>
               <input
                 className={styles.input}
@@ -2203,7 +2197,7 @@ function DefinitionsPanel() {
 
             {purpose === "sensitivity" && dataAccessDef && (
               <div className={styles.muted}>
-                Inherits access tag <code>{accessTagKey}</code> from{" "}
+                Inherits access tag(s) <code>{accessTagKeys.join(", ")}</code> from{" "}
                 <code>{dataAccessDef.key}</code>.
               </div>
             )}
@@ -2217,10 +2211,6 @@ function DefinitionsPanel() {
                     className={styles.button}
                     onClick={() => toggleTag(tagKey)}
                     aria-label={`Remove tag ${tagKey}`}
-                    disabled={
-                      purpose === "data_access" &&
-                      tagKey.toLowerCase() === accessTagKey.toLowerCase()
-                    }
                   >
                     {tagKey} ×
                   </button>

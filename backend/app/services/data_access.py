@@ -998,7 +998,7 @@ class DataAccessService:
         """Attribute key of the data-access Identity definition, if configured."""
         if self._identity is None:
             return None
-        definition = self._identity.find_data_access_definition(settings.access_tag_key)
+        definition = self._identity.find_data_access_definition()
         return definition.key if definition is not None else None
 
     def _heal_orphaned_principals(self) -> set[tuple[str, str]]:
@@ -1628,7 +1628,7 @@ class DataAccessService:
     def _load_tags(self, settings: DataAccessSettings) -> list[TagRow]:
         """Read access and review tags from information_schema."""
         keys = ", ".join(
-            string_literal(k.lower()) for k in (settings.access_tag_key, settings.review_tag_key)
+            string_literal(k.lower()) for k in (*settings.access_tag_keys, settings.review_tag_key)
         )
         enrolled = self.list_enrolled_catalogs(settings, fresh=True)
         catalog_filter = self._catalog_sql(settings, "catalog_name", enrolled)
@@ -1906,7 +1906,7 @@ class DataAccessService:
         """Active Identity data-access assignments that map into ``dac_*`` groups."""
         if self._identity is None:
             return []
-        definition = self._identity.find_data_access_definition(settings.access_tag_key)
+        definition = self._identity.find_data_access_definition()
         if definition is None:
             return []
         items = self._storage.identity_attributes.list_assignments(
@@ -2423,7 +2423,7 @@ class DataAccessService:
         if self._metadata_cache is None:
             return self._tag_loader(cfg)
         return self._metadata_cache.get_or_refresh(
-            ("data-access-tags", cfg.access_tag_key.lower(), cfg.review_tag_key.lower()),
+            ("data-access-tags", tuple(k.lower() for k in cfg.access_tag_keys), cfg.review_tag_key.lower()),
             lambda: self._tag_loader(cfg),
             refresh_after=_TAGS_REFRESH_SECONDS,
         )

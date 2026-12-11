@@ -23,6 +23,7 @@ from backend.app.models.data_access import (
     MembershipChange,
     PlannedGrant,
     PlannedGroup,
+    compose_access_path,
 )
 
 _GROUP_SLUG = re.compile(r"[^a-z0-9]+")
@@ -251,7 +252,7 @@ def plan_data_access(
     Returns:
         Truncated plan with full summary counts and drift notes.
     """
-    access_key = settings.access_tag_key.lower()
+    access_keys = [k.lower() for k in settings.access_tag_keys]
     review_key = settings.review_tag_key.lower()
     review_value = settings.review_tag_value.strip().lower()
     prefix = settings.group_prefix.lower()
@@ -271,7 +272,7 @@ def plan_data_access(
     eligible: list[tuple[_Object, str]] = []
     for key, obj in objects.items():
         tags_on = by_object[key]
-        access = tags_on.get(access_key)
+        access = compose_access_path(tags_on, access_keys, settings.hierarchy_separator)
         if not access:
             continue
         review = (tags_on.get(review_key) or "").lower()
