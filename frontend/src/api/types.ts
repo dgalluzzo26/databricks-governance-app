@@ -858,6 +858,8 @@ export interface SuggestedAttribute {
   routedTo: RequestRouteKind | null;
   resolvedCategory: string | null;
   approvers: ApproverPreview[];
+  /** Active subscriptions that already grant table access without holding this attribute. */
+  grantedBySubscriptions?: string[];
 }
 
 /** Full Access Explorer analysis of a catalog, schema, or table (`POST /access-explorer/analyze`). */

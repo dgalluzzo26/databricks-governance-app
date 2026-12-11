@@ -854,6 +854,7 @@ def test_data_access_suggestion_recognizes_active_subscription(container) -> Non
     insight = service.analyze_table(AnalyzeTableRequest(full_name="demo.default.customers"), _analyst())
     dac = [s for s in insight.suggestions if s.kind.value == "data_access"]
     assert len(dac) == 1
-    assert dac[0].already_held is True
+    assert dac[0].already_held is False
     assert dac[0].requestable is False
+    assert dac[0].granted_by_subscriptions == ["Enterprise Tables"]
     assert "Enterprise Tables" in dac[0].reason

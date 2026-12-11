@@ -644,7 +644,7 @@ class AccessExplorerService:
             attribute_value=access_value,
             reason=reason,
             requestable=requestable,
-            already_held=already,
+            already_held=already_by_attr,
             request_path=f"/identity?tab=request&key={attribute_key}&value={access_value}"
             if requestable
             else None,
@@ -654,6 +654,7 @@ class AccessExplorerService:
             routed_to=routed_to,
             resolved_category=resolved,
             approvers=approvers,
+            granted_by_subscriptions=via_subscriptions,
         )
 
     def _column_tags_for_table(self, catalog: str, schema: str, table: str) -> dict[str, dict[str, str]]:

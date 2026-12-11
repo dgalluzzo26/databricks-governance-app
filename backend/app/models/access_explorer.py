@@ -210,6 +210,7 @@ class SuggestedAttribute(ApiModel):
     routed_to: RequestRouteKind | None = None
     resolved_category: str | None = None
     approvers: list[ApproverPreview] = []
+    granted_by_subscriptions: list[str] = []
 
 
 class TableAccessInsight(ApiModel):

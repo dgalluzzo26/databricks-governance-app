@@ -416,6 +416,9 @@ function suggestionKey(item: SuggestedAttribute): string {
  * @param item - Suggested attribute from the analyze response.
  */
 function routeLabel(item: SuggestedAttribute): string {
+  if (item.grantedBySubscriptions?.length) {
+    return `Via subscription: ${item.grantedBySubscriptions.join(", ")}`;
+  }
   if (item.alreadyHeld) return "Already held";
   if (!item.requestable) return "Not requestable yet";
   if (item.routedTo === "category_approvers" && item.approvers.length) {
@@ -577,6 +580,13 @@ function SuggestionsCard({
       {dataAccessItems.length > 0 && (
         <div className={styles.stack} style={{ marginBottom: "var(--space-4)" }}>
           <div className={styles.muted}>Data access</div>
+          {dataAccessItems.some((item) => item.grantedBySubscriptions?.length) && (
+            <Alert title="Access granted by subscription">
+              You do not hold the <code>data_access</code> attribute directly, but an active
+              subscription already grants you read access to this table — no data-access request is
+              needed.
+            </Alert>
+          )}
           <SuggestionTable
             label="Data access suggestions"
             items={dataAccessItems}
