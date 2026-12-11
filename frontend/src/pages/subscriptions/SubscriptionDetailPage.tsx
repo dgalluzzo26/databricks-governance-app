@@ -158,6 +158,17 @@ function Detail({ subscription: s }: { subscription: Subscription }) {
             { label: "Starts", value: `${formatWhen(s.startsAt)} (${relativeTime(s.startsAt)})` },
             { label: "Ends", value: `${formatWhen(s.expiresAt)} (${relativeTime(s.expiresAt)})` },
             { label: "Review gate", value: s.reviewExempt ? "Waived" : "Only reviewed objects" },
+            {
+              label: "Self-service",
+              value: s.requestable === false ? "Private (not requestable)" : "Requestable in Access Explorer",
+            },
+            {
+              label: "Join approvers",
+              value:
+                s.approvers && s.approvers.length > 0
+                  ? s.approvers.map((a) => `${a.principalName} (${a.principalType.toLowerCase()})`).join(", ")
+                  : "App admins (default)",
+            },
             { label: "Created by", value: `${s.createdBy} · ${formatWhen(s.createdAt)}` },
             ...(s.decidedBy
               ? [

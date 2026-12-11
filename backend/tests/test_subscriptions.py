@@ -648,3 +648,110 @@ def test_co_approver_scope_visibility_and_editing() -> None:
     re_active = service.reactivate(ia_sub.subscription_id, ADMIN)
     assert re_active.status == SubscriptionStatus.APPROVED
     assert re_active.revoked_by is None
+
+
+def test_subscription_approvers_catalog_and_join_approval() -> None:
+    """Users browse requestable subscriptions, apply, and approvers (or admins) approve into subjects."""
+    from backend.app.models.access_request import (
+        AccessRequestRouteKind,
+        DecideAccessRequestBody,
+    )
+    from backend.app.models.subscription import (
+        RequestSubscriptionAccessBody,
+        SubscriptionApprover,
+    )
+    from backend.app.models.user import CurrentUser
+    from backend.app.services.access_requests import AccessRequestService
+
+    engine, storage, _sql, _da, identity, _ = _engine()
+    access_requests = AccessRequestService(storage, identity)
+    service = _service(engine, storage, identity)
+    service._requests = access_requests
+    reconciled: list[str] = []
+    access_requests._reconcile_subscription = lambda sub_id: reconciled.append(sub_id)  # noqa: SLF001
+
+    sub_approver = CurrentUser(
+        user_name="sub-owner@example.com",
+        email="sub-owner@example.com",
+        display_name="Sub Owner",
+        is_admin=False,
+        is_approver=False,
+        groups=[],
+    )
+    regular_user = CurrentUser(
+        user_name="bob@example.com",
+        email="bob@example.com",
+        display_name="Bob",
+        is_admin=False,
+        is_approver=False,
+        groups=[],
+    )
+
+    with_approver = service.create(
+        _draft(
+            name="ia_catalog",
+            display_name="IA Catalog Bundle",
+            requestable=True,
+            approvers=[
+                SubscriptionApprover(principal_name="sub-owner@example.com", principal_type=PrincipalKind.USER)
+            ],
+        ),
+        ADMIN,
+    )
+    admin_only_approver = service.create(
+        _draft(name="open_bundle", display_name="Open Bundle", requestable=True, approvers=[]),
+        ADMIN,
+    )
+    service.create(
+        _draft(name="private_oig", display_name="Private OIG", requestable=False),
+        ADMIN,
+    )
+
+    # Subscription approver qualifies for the approvals inbox even without category approver rows.
+    assert access_requests.is_category_approver(sub_approver) is True
+    assert access_requests.is_category_approver(regular_user) is False
+
+    # Regular user sees only requestable active subscriptions (not private_oig).
+    catalog = service.catalog(regular_user)
+    names = {item.name for item in catalog.items}
+    assert names == {"ia_catalog", "open_bundle"}
+
+    # Bob applies to the subscription with an explicit approver.
+    req1 = service.request_join(
+        with_approver.subscription_id,
+        RequestSubscriptionAccessBody(justification="Need IA datasets for Q4 report"),
+        regular_user,
+    )
+    assert req1.routed_to == AccessRequestRouteKind.CATEGORY_APPROVERS
+    assert req1.display_label == "IA Catalog Bundle"
+    assert [a.principal_name for a in req1.approvers] == ["sub-owner@example.com"]
+
+    # Sub-owner sees req1 in inbox; non-approver cannot approve.
+    owner_inbox = access_requests.approvals_inbox(sub_approver)
+    assert [i.request.request_id for i in owner_inbox.items if i.request] == [req1.request_id]
+    with pytest.raises(ForbiddenError):
+        access_requests.approve_request(req1.request_id, DecideAccessRequestBody(), regular_user)
+
+    # Approving adds Bob to subjects and reconciles the subscription.
+    approved1 = access_requests.approve_request(req1.request_id, DecideAccessRequestBody(note="Welcome"), sub_approver)
+    assert approved1.status.value == "APPROVED"
+    updated_sub = storage.subscriptions.get_subscription(with_approver.subscription_id)
+    assert updated_sub is not None
+    assert any(s.principal_name == "bob@example.com" for s in updated_sub.subjects)
+    assert reconciled == [with_approver.subscription_id]
+
+    # Bob applies to the subscription with NO approvers -> routes to APP_ADMINS.
+    req2 = service.request_join(
+        admin_only_approver.subscription_id,
+        RequestSubscriptionAccessBody(justification="Need open bundle"),
+        regular_user,
+    )
+    assert req2.routed_to == AccessRequestRouteKind.APP_ADMINS
+    assert req2.approvers == []
+    with pytest.raises(ForbiddenError):
+        access_requests.approve_request(req2.request_id, DecideAccessRequestBody(), sub_approver)
+    approved2 = access_requests.approve_request(req2.request_id, DecideAccessRequestBody(), ADMIN)
+    assert approved2.status.value == "APPROVED"
+    updated_open = storage.subscriptions.get_subscription(admin_only_approver.subscription_id)
+    assert updated_open is not None
+    assert any(s.principal_name == "bob@example.com" for s in updated_open.subjects)

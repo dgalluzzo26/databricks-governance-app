@@ -12,6 +12,8 @@ from backend.app.models.identity_attribute import IdentityAttributeAssignment
 from backend.app.models.principal import PrincipalKind
 
 SENSITIVITY_ATTRIBUTE_KEY = "sensitivity"
+# Reserved attribute_key for subscription join requests stored in access_requests.
+SUBSCRIPTION_REQUEST_KEY = "subscription"
 # Stored attribute_key on path-only approver rows. Routing ignores this column.
 ACCESS_LEAF_APPROVER_KEY = "access"
 RENEWAL_WINDOW_DAYS = 30
@@ -233,6 +235,7 @@ class AccessRequest(ApiModel):
     resolved_category: str | None = None
     routed_to: AccessRequestRouteKind | None = None
     approvers: list[AccessRequestApprover] = []
+    display_label: str | None = None
 
 
 class CreateAccessRequestBody(ApiModel):

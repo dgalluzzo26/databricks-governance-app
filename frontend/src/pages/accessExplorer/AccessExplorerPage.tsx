@@ -11,6 +11,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import {
   useAnalyzeTable,
   useCreateAccessRequest,
+  useSubscriptionCatalog,
   useTableSearch,
 } from "@/api/queries";
 import type {
@@ -26,6 +27,7 @@ import { useTableView, type TableColumn } from "@/hooks/useTableView";
 import styles from "../identity/IdentityPage.module.css";
 import { AccessExplorerTree } from "./AccessExplorerTree";
 import layout from "./AccessExplorerPage.module.css";
+import { AvailableSubscriptionsCard, SubscriptionCatalogTab } from "./SubscriptionCatalogTab";
 
 /**
  * Maps a column access state to a Badge visual tone.
@@ -76,11 +78,20 @@ function stateLabel(state: ColumnAccessInsight["accessState"]): string {
 export function AccessExplorerPage() {
   const [params, setParams] = useSearchParams();
   const initial = params.get("table") ?? "";
+  const activeTab = params.get("tab") === "subscriptions" ? "subscriptions" : "tables";
   const [tableInput, setTableInput] = useState(initial);
   const [search, setSearch] = useState("");
   const hits = useTableSearch(search);
   const analyze = useAnalyzeTable();
+  const catalog = useSubscriptionCatalog();
   const insight = analyze.data;
+
+  const setTab = (tab: "tables" | "subscriptions") => {
+    const next = new URLSearchParams(params);
+    if (tab === "tables") next.delete("tab");
+    else next.set("tab", tab);
+    setParams(next, { replace: true });
+  };
 
   useEffect(() => {
     if (initial && !analyze.data && !analyze.isPending && !analyze.isError) {
@@ -106,13 +117,36 @@ export function AccessExplorerPage() {
         title="Access explorer"
         description={
           <>
-            Browse or search a table to see masks, row filters, and the specific attributes
-            to request. Reviewed <code>access_path</code> tags on the table offer a
-            data-access request. Group grants stay dry-run until apply mode is on.
+            Browse or search tables to inspect masks, row filters, and attribute requests, or
+            browse available subscriptions and apply to join.
           </>
         }
       />
 
+      <div className={styles.tabs} role="tablist" aria-label="Access explorer view">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "tables"}
+          className={`${styles.tab} ${activeTab === "tables" ? styles.tabActive : ""}`}
+          onClick={() => setTab("tables")}
+        >
+          Tables
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "subscriptions"}
+          className={`${styles.tab} ${activeTab === "subscriptions" ? styles.tabActive : ""}`}
+          onClick={() => setTab("subscriptions")}
+        >
+          Subscriptions{catalog.data ? ` (${catalog.data.total})` : ""}
+        </button>
+      </div>
+
+      {activeTab === "subscriptions" ? (
+        <SubscriptionCatalogTab />
+      ) : (
       <div className={layout.layout}>
       <Card title="Browse data">
         <AccessExplorerTree
@@ -166,6 +200,7 @@ export function AccessExplorerPage() {
       {insight && <InsightView insight={insight} />}
       </div>
       </div>
+      )}
     </div>
   );
 }
@@ -286,6 +321,11 @@ function InsightView({ insight }: { insight: TableAccessInsight }) {
       >
         <div className={styles.muted}>{insight.summary}</div>
       </Card>
+
+      <AvailableSubscriptionsCard
+        subscriptions={insight.availableSubscriptions ?? []}
+        tableFullName={insight.tableFullName}
+      />
 
       <SuggestionsCard suggestions={insight.suggestions} tableFullName={insight.tableFullName} />
 

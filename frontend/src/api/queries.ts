@@ -82,6 +82,7 @@ export const queryKeys = {
   helpApiReference: ["help", "api-reference"] as const,
   policyExceptions: ["policy-exceptions"] as const,
   subscriptions: ["subscriptions"] as const,
+  subscriptionCatalog: ["subscriptions", "catalog"] as const,
   subscription: (id: string) => ["subscriptions", id] as const,
   subscriptionOptions: ["subscriptions", "options"] as const,
   subscriptionBrowse: (kind: string, parent: string | null) =>
@@ -1864,6 +1865,31 @@ export function useSubscriptions() {
   return useQuery({
     queryKey: queryKeys.subscriptions,
     queryFn: ({ signal }) => api.subscriptions.list(signal),
+  });
+}
+
+/** Self-service catalog of requestable subscriptions (`GET /subscriptions/catalog`). */
+export function useSubscriptionCatalog() {
+  const api = useApi();
+  return useQuery({
+    queryKey: queryKeys.subscriptionCatalog,
+    queryFn: ({ signal }) => api.subscriptions.catalog(signal),
+  });
+}
+
+/** Submit a self-service join request for a subscription (`POST /subscriptions/catalog/{id}/request`). */
+export function useRequestSubscriptionAccess() {
+  const api = useApi();
+  const client = useQueryClient();
+  return useMutation({
+    meta: { busyMessage: "Submitting subscription request…" },
+    mutationFn: ({ subscriptionId, justification }: { subscriptionId: string; justification: string }) =>
+      api.subscriptions.requestJoin(subscriptionId, justification),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.subscriptionCatalog });
+      void client.invalidateQueries({ queryKey: queryKeys.myAccessRequests });
+      void client.invalidateQueries({ queryKey: queryKeys.approvals });
+    },
   });
 }
 

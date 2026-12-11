@@ -112,6 +112,7 @@ import type {
   SecurableKind,
   Subscription,
   SubscriptionDraft,
+  SubscriptionCatalogList,
   SubscriptionList,
   SubscriptionOptions,
   SubscriptionPreview,
@@ -1279,6 +1280,19 @@ export class SubscriptionsApi {
   /** `GET /subscriptions/options` — wizard choices for the signed-in user. */
   options(signal?: AbortSignal): Promise<SubscriptionOptions> {
     return this.http.get<SubscriptionOptions>("/subscriptions/options", signal);
+  }
+
+  /** `GET /subscriptions/catalog` — self-service catalog of requestable subscriptions. */
+  catalog(signal?: AbortSignal): Promise<SubscriptionCatalogList> {
+    return this.http.get<SubscriptionCatalogList>("/subscriptions/catalog", signal);
+  }
+
+  /** `POST /subscriptions/catalog/{id}/request` — apply to join a requestable subscription. */
+  requestJoin(subscriptionId: string, justification: string): Promise<AccessRequest> {
+    return this.http.post<AccessRequest>(
+      `/subscriptions/catalog/${encodeURIComponent(subscriptionId)}/request`,
+      { justification },
+    );
   }
 
   /** `GET /subscriptions` — all for admins, own for approvers. */

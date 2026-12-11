@@ -460,6 +460,33 @@ def _check_object_name(kind: SecurableKind, name: str) -> None:
         raise ValueError(f"{kind.value.lower()} names need {expected} dot-separated part(s)")
 
 
+class SubscriptionApprover(ApiModel):
+    """User or group designated to approve self-service join requests for a subscription.
+
+    Attributes:
+        principal_name: User name or group name.
+        principal_type: ``USER`` or ``GROUP``.
+    """
+
+    principal_name: str = Field(min_length=1, max_length=256)
+    principal_type: PrincipalKind
+
+    @field_validator("principal_name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("Principal name cannot be empty")
+        return text
+
+    @field_validator("principal_type")
+    @classmethod
+    def _reject_service_principal(cls, value: PrincipalKind) -> PrincipalKind:
+        if value == PrincipalKind.SERVICE_PRINCIPAL:
+            raise ValueError("Approvers must be users or groups")
+        return value
+
+
 class SubscriptionSubject(ApiModel):
     """A principal covered by a subscription.
 
@@ -576,6 +603,8 @@ class Subscription(ApiModel):
     starts_at: datetime
     expires_at: datetime
     review_exempt: bool = False
+    requestable: bool = True
+    approvers: list[SubscriptionApprover] = Field(default_factory=list)
     subjects: list[SubscriptionSubject] = Field(default_factory=list)
     resources: list[SubscriptionResource] = Field(default_factory=list)
     attributes: list[ConferredAttribute] = Field(default_factory=list)
@@ -638,6 +667,8 @@ class SubscriptionDraft(ApiModel):
     starts_at: datetime | None = None
     expires_at: datetime
     review_exempt: bool = False
+    requestable: bool = True
+    approvers: list[SubscriptionApprover] = Field(default_factory=list, max_length=50)
     subjects: list[SubscriptionSubject] = Field(min_length=1, max_length=200)
     resources: list[SubscriptionResource] = Field(min_length=1, max_length=50)
     attributes: list[ConferredAttribute] = Field(default_factory=list, max_length=20)
@@ -800,3 +831,43 @@ class SubscriptionSyncResult(ApiModel):
     members_removed: int = 0
     failed: int = 0
     errors: list[str] = Field(default_factory=list)
+
+
+class SubscriptionCatalogItem(ApiModel):
+    """Self-service view of a requestable subscription (does not expose other members)."""
+
+    subscription_id: str
+    name: str
+    display_name: str
+    description: str | None = None
+    phase: SubscriptionPhase
+    starts_at: datetime
+    expires_at: datetime
+    resources: list[SubscriptionResource] = Field(default_factory=list)
+    attributes: list[ConferredAttribute] = Field(default_factory=list)
+    matched_objects: list[str] = Field(default_factory=list)
+    approvers: list[SubscriptionApprover] = Field(default_factory=list)
+    routed_to: str = "APP_ADMIN"
+    is_member: bool = False
+    pending_request_id: str | None = None
+
+
+class SubscriptionCatalogList(ApiModel):
+    """Requestable subscriptions visible to any signed-in user."""
+
+    items: list[SubscriptionCatalogItem]
+    total: int
+
+
+class RequestSubscriptionAccessBody(ApiModel):
+    """Request body for a user applying to join a subscription."""
+
+    justification: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("justification")
+    @classmethod
+    def _strip_justification(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("Justification cannot be empty")
+        return text

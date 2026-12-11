@@ -21,6 +21,7 @@ from backend.app.models.access_request import (
     ACCESS_LEAF_APPROVER_KEY,
     RENEWAL_WINDOW_DAYS,
     SENSITIVITY_ATTRIBUTE_KEY,
+    SUBSCRIPTION_REQUEST_KEY,
     AccessRequest,
     AccessRequestApprover,
     AccessRequestList,
@@ -36,6 +37,7 @@ from backend.app.models.access_request import (
     UpsertCategoryApproverRequest,
 )
 from backend.app.models.audit import AuditEvent
+from backend.app.models.subscription import SubscriptionStatus, SubscriptionSubject
 from backend.app.models.identity_attribute import (
     AssignAttributeRequest,
     AttributeAssignmentFilter,
@@ -114,6 +116,7 @@ class _RoutingLookups:
     def __init__(self, storage: StorageProvider, identity: IdentityAttributeService) -> None:
         self._storage = storage
         self._identity = identity
+        self._reconcile_subscription: Callable[[str], Any] | None = None
         self._memo: dict[tuple, Any] = {}
 
     def _get(self, key: tuple, load: Callable[[], Any]) -> Any:
@@ -208,6 +211,18 @@ class AccessRequestService:
                 and approver.principal_name.lower() in actor_groups
             ):
                 return True
+        for sub in self._storage.subscriptions.list_subscriptions():
+            for approver in sub.approvers:
+                if (
+                    approver.principal_type == PrincipalKind.USER
+                    and approver.principal_name.lower() == actor.user_name.lower()
+                ):
+                    return True
+                if (
+                    approver.principal_type == PrincipalKind.GROUP
+                    and approver.principal_name.lower() in actor_groups
+                ):
+                    return True
         return False
 
     def grantable_attributes(self, actor: CurrentUser) -> GrantableAttributeList:
@@ -470,6 +485,28 @@ class AccessRequestService:
             (``AccessRequestRouteKind``), and ``approvers`` (list of
             ``AccessRequestApprover``, empty when routed to app admins).
         """
+        if (attribute_key or "").strip().lower() == SUBSCRIPTION_REQUEST_KEY:
+            sub = self._storage.subscriptions.get_subscription(attribute_value)
+            label = sub.display_name if sub is not None else None
+            if sub is not None and sub.approvers:
+                return {
+                    "resolved_category": label,
+                    "routed_to": AccessRequestRouteKind.CATEGORY_APPROVERS,
+                    "approvers": [
+                        AccessRequestApprover(
+                            principal_name=item.principal_name,
+                            principal_type=item.principal_type,
+                        )
+                        for item in sub.approvers
+                    ],
+                    "display_label": label,
+                }
+            return {
+                "resolved_category": label,
+                "routed_to": AccessRequestRouteKind.APP_ADMINS,
+                "approvers": [],
+                "display_label": label,
+            }
         lookups = lookups or _RoutingLookups(self._storage, self._identity)
         route_path = self._routing_path(attribute_key, attribute_value)
         configured = lookups.configured_categories()
@@ -515,13 +552,14 @@ class AccessRequestService:
     def _with_routing(self, request: AccessRequest, lookups: _RoutingLookups | None = None) -> AccessRequest:
         """Return a copy of ``request`` with live routing fields."""
         routing = self.resolve_attribute_routing(request.attribute_key, request.attribute_value, lookups)
-        return request.model_copy(
-            update={
-                "resolved_category": routing["resolved_category"],
-                "routed_to": routing["routed_to"],
-                "approvers": routing["approvers"],
-            }
-        )
+        update: dict[str, Any] = {
+            "resolved_category": routing["resolved_category"],
+            "routed_to": routing["routed_to"],
+            "approvers": routing["approvers"],
+        }
+        if routing.get("display_label") is not None:
+            update["display_label"] = routing["display_label"]
+        return request.model_copy(update=update)
 
     def cancel(self, request_id: str, actor: CurrentUser) -> AccessRequest:
         """Cancel a pending request and record an ``access_request.cancelled`` audit event.
@@ -583,6 +621,8 @@ class AccessRequestService:
         """
         current = self._require_pending(request_id)
         self._require_can_decide(actor, current.attribute_value, attribute_key=current.attribute_key)
+        if current.attribute_key.lower() == SUBSCRIPTION_REQUEST_KEY:
+            return self._approve_subscription_request(current, body, actor)
         expires = self._require_future(body.expires_at or current.requested_expires_at, field="expires_at")
         self._identity.assign(
             AssignAttributeRequest(
@@ -613,6 +653,63 @@ class AccessRequestService:
                 "request_id": request_id,
                 "attribute_value": saved.attribute_value,
                 "approved_expires_at": expires.isoformat(),
+            },
+        )
+        return saved
+
+    def _approve_subscription_request(
+        self, current: AccessRequest, body: DecideAccessRequestBody, actor: CurrentUser
+    ) -> AccessRequest:
+        """Add the requester to the subscription's subjects and reconcile its group."""
+        sub = self._storage.subscriptions.get_subscription(current.attribute_value)
+        if sub is None:
+            raise NotFoundError("Subscription no longer exists")
+        now = datetime.now(UTC)
+        sub_expires = sub.expires_at if sub.expires_at.tzinfo is not None else sub.expires_at.replace(tzinfo=UTC)
+        if sub.status != SubscriptionStatus.APPROVED or sub_expires <= now:
+            raise InvalidRequestError("Subscription is no longer active")
+        already = any(
+            s.principal_type == PrincipalKind.USER
+            and s.principal_name.lower() == current.requester_name.lower()
+            for s in sub.subjects
+        )
+        if not already:
+            updated_sub = sub.model_copy(
+                update={
+                    "subjects": [
+                        *sub.subjects,
+                        SubscriptionSubject(
+                            principal_name=current.requester_name,
+                            principal_type=PrincipalKind.USER,
+                        ),
+                    ],
+                    "updated_at": now,
+                }
+            )
+            self._storage.subscriptions.save_subscription(updated_sub)
+            if self._reconcile_subscription is not None:
+                self._reconcile_subscription(updated_sub.subscription_id)
+        updated = current.model_copy(
+            update={
+                "status": AccessRequestStatus.APPROVED,
+                "decided_by": actor.user_name,
+                "decided_at": now,
+                "decision_note": body.note,
+                "approved_expires_at": sub_expires,
+                "display_label": sub.display_name,
+            }
+        )
+        saved = self._storage.access_requests.save(updated)
+        self._audit(
+            "access_request.approved",
+            actor.user_name,
+            {
+                "request_id": current.request_id,
+                "attribute_key": SUBSCRIPTION_REQUEST_KEY,
+                "subscription_id": sub.subscription_id,
+                "subscription_name": sub.name,
+                "requester_name": current.requester_name,
+                "approved_expires_at": sub_expires.isoformat(),
             },
         )
         return saved
@@ -886,6 +983,8 @@ class AccessRequestService:
             ForbiddenError: If the actor is not authorized for this attribute and path.
         """
         if not self._can_decide_for(actor, path, attribute_key=attribute_key):
+            if attribute_key.lower() == SUBSCRIPTION_REQUEST_KEY:
+                raise ForbiddenError("You are not an approver for this subscription")
             if attribute_key == SENSITIVITY_ATTRIBUTE_KEY:
                 raise ForbiddenError("You are not an approver for this sensitivity category")
             data_access = self._identity.find_data_access_definition()
@@ -897,6 +996,25 @@ class AccessRequestService:
         self, actor: CurrentUser, path: str, *, attribute_key: str = SENSITIVITY_ATTRIBUTE_KEY
     ) -> bool:
         """Whether the actor may decide a request for this attribute and path/value."""
+        if (attribute_key or "").strip().lower() == SUBSCRIPTION_REQUEST_KEY:
+            if actor.is_admin:
+                return True
+            sub = self._storage.subscriptions.get_subscription(path)
+            if sub is None or not sub.approvers:
+                return False
+            actor_groups = {group.lower() for group in actor.groups}
+            for approver in sub.approvers:
+                if (
+                    approver.principal_type == PrincipalKind.USER
+                    and approver.principal_name.lower() == actor.user_name.lower()
+                ):
+                    return True
+                if (
+                    approver.principal_type == PrincipalKind.GROUP
+                    and approver.principal_name.lower() in actor_groups
+                ):
+                    return True
+            return False
         route_path = self._routing_path(attribute_key, path)
         category = resolve_category(
             route_path,

@@ -68,6 +68,8 @@ function emptyDraft(): WizardDraft {
     startsAt: toLocalInput(now),
     expiresAt: toLocalInput(new Date(now.getTime() + 30 * DAY_MS)),
     reviewExempt: false,
+    requestable: true,
+    approvers: [],
     subjects: [],
     resources: [],
     attributes: [],
@@ -82,6 +84,8 @@ function fromSubscription(s: Subscription): WizardDraft {
     startsAt: toLocalInput(s.startsAt),
     expiresAt: toLocalInput(s.expiresAt),
     reviewExempt: s.reviewExempt,
+    requestable: s.requestable ?? true,
+    approvers: s.approvers ?? [],
     subjects: s.subjects,
     resources: s.resources,
     attributes: s.attributes,
@@ -256,6 +260,18 @@ function BasicsStep({
   editing: boolean;
   onChange: (patch: Partial<WizardDraft>) => void;
 }) {
+  const [approverInput, setApproverInput] = useState("");
+  const approvers = draft.approvers ?? [];
+  const requestable = draft.requestable ?? true;
+  const addApprover = (principalName: string, kind: PrincipalKind) => {
+    if (kind === "SERVICE_PRINCIPAL") return;
+    const trimmed = principalName.trim();
+    if (!trimmed) return;
+    if (!approvers.some((a) => a.principalName.toLowerCase() === trimmed.toLowerCase() && a.principalType === kind)) {
+      onChange({ approvers: [...approvers, { principalName: trimmed, principalType: kind }] });
+    }
+    setApproverInput("");
+  };
   const quick = [7, 30, 90, 365].filter((d) => d <= options.maxDays);
   const setDuration = (days: number) => {
     const start = draft.startsAt ? new Date(draft.startsAt) : new Date();
@@ -334,6 +350,49 @@ function BasicsStep({
             />
             Waive the review gate (reach objects that are not marked ready yet)
           </label>
+        )}
+        <label className={shared.checkboxRow}>
+          <input
+            type="checkbox"
+            checked={requestable}
+            onChange={(e) => onChange({ requestable: e.target.checked })}
+          />
+          Allow users to browse and request access in Access Explorer
+        </label>
+        {requestable && (
+          <div className={shared.field}>
+            <span className={shared.label}>Join request approvers (optional)</span>
+            <PrincipalPicker
+              value={approverInput}
+              aria-label="Add subscription approver"
+              placeholder="Search users or groups to review join requests…"
+              onChange={(value, picked) => {
+                setApproverInput(value);
+                if (picked && picked !== "SERVICE_PRINCIPAL") addApprover(value, picked);
+              }}
+            />
+            <span className={shared.muted}>
+              Leave empty to route join requests to app admins.
+            </span>
+            {approvers.length > 0 && (
+              <div className={shared.chipRow}>
+                {approvers.map((a, i) => (
+                  <span key={`${a.principalType}:${a.principalName}`} className={shared.chip}>
+                    <Badge>{a.principalType.toLowerCase()}</Badge>
+                    {a.principalName}
+                    <button
+                      type="button"
+                      className={shared.chipRemove}
+                      aria-label={`Remove approver ${a.principalName}`}
+                      onClick={() => onChange({ approvers: approvers.filter((_, idx) => idx !== i) })}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </Card>

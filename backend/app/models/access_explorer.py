@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import Field, model_validator
@@ -213,6 +214,19 @@ class SuggestedAttribute(ApiModel):
     granted_by_subscriptions: list[str] = []
 
 
+class AvailableSubscription(ApiModel):
+    """A requestable subscription that covers this table and the user can apply to join."""
+
+    subscription_id: str
+    name: str
+    display_name: str
+    description: str | None = None
+    expires_at: datetime
+    routed_to: RequestRouteKind
+    approvers: list[ApproverPreview] = []
+    pending_request_id: str | None = None
+
+
 class TableAccessInsight(ApiModel):
     """Access analysis of a catalog, schema, or table for the current user.
 
@@ -240,6 +254,7 @@ class TableAccessInsight(ApiModel):
     row_filter: RowFilterInsight = Field(default_factory=RowFilterInsight)
     row_filters: list[RowFilterInsight] = Field(default_factory=list)
     suggestions: list[SuggestedAttribute] = Field(default_factory=list)
+    available_subscriptions: list[AvailableSubscription] = Field(default_factory=list)
     summary: str
 
 

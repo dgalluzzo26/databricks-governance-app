@@ -563,6 +563,8 @@ export interface AccessRequest {
   routedTo: RequestRouteKind | null;
   /** Principals who can decide this request. */
   approvers: ApproverPreview[];
+  /** Friendly label (e.g. subscription display name for subscription join requests). */
+  displayLabel?: string | null;
 }
 
 /** A list of access requests. */
@@ -862,6 +864,18 @@ export interface SuggestedAttribute {
   grantedBySubscriptions?: string[];
 }
 
+/** A requestable subscription that covers a table in Access Explorer. */
+export interface AvailableSubscription {
+  subscriptionId: string;
+  name: string;
+  displayName: string;
+  description: string | null;
+  expiresAt: string;
+  routedTo: RequestRouteKind;
+  approvers: ApproverPreview[];
+  pendingRequestId: string | null;
+}
+
 /** Full Access Explorer analysis of a catalog, schema, or table (`POST /access-explorer/analyze`). */
 export interface TableAccessInsight {
   tableFullName: string;
@@ -879,6 +893,8 @@ export interface TableAccessInsight {
   rowFilters?: RowFilterInsight[];
   /** Ordered data-access, sensitivity, then row-filter suggestions. */
   suggestions: SuggestedAttribute[];
+  /** Active requestable subscriptions covering this table that the user can apply to join. */
+  availableSubscriptions?: AvailableSubscription[];
   /** Human-readable summary of the analysis. */
   summary: string;
 }
@@ -2134,6 +2150,12 @@ export interface SubscriptionSyncState {
   errors: string[];
 }
 
+/** User or group designated to approve self-service join requests for a subscription. */
+export interface SubscriptionApprover {
+  principalName: string;
+  principalType: "USER" | "GROUP";
+}
+
 /** A time-boxed access bundle owned by one account group. */
 export interface Subscription {
   subscriptionId: string;
@@ -2146,6 +2168,8 @@ export interface Subscription {
   startsAt: string;
   expiresAt: string;
   reviewExempt: boolean;
+  requestable?: boolean;
+  approvers?: SubscriptionApprover[];
   subjects: SubscriptionSubject[];
   resources: SubscriptionResource[];
   attributes: ConferredAttribute[];
@@ -2168,9 +2192,35 @@ export interface SubscriptionDraft {
   startsAt?: string | null;
   expiresAt: string;
   reviewExempt: boolean;
+  requestable?: boolean;
+  approvers?: SubscriptionApprover[];
   subjects: SubscriptionSubject[];
   resources: SubscriptionResource[];
   attributes: ConferredAttribute[];
+}
+
+/** Self-service catalog entry for a requestable subscription. */
+export interface SubscriptionCatalogItem {
+  subscriptionId: string;
+  name: string;
+  displayName: string;
+  description: string | null;
+  phase: SubscriptionPhase;
+  startsAt: string;
+  expiresAt: string;
+  resources: SubscriptionResource[];
+  attributes: ConferredAttribute[];
+  matchedObjects: string[];
+  approvers: SubscriptionApprover[];
+  routedTo: RequestRouteKind;
+  isMember: boolean;
+  pendingRequestId: string | null;
+}
+
+/** Requestable subscriptions returned by `GET /subscriptions/catalog`. */
+export interface SubscriptionCatalogList {
+  items: SubscriptionCatalogItem[];
+  total: number;
 }
 
 /** Subscriptions visible to the caller. */

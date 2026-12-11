@@ -2339,6 +2339,25 @@ export function fakeServices(
     },
     subscriptions: {
       options: async () => overrides.subscriptionOptions ?? testSubscriptionOptions,
+      catalog: async () => ({ items: [], total: 0 }),
+      requestJoin: async (subscriptionId: string, justification: string) => ({
+        requestId: "req-sub-1",
+        requesterName: "test@example.com",
+        attributeKey: "subscription",
+        attributeValue: subscriptionId,
+        requestedExpiresAt: testSubscription.expiresAt,
+        justification,
+        status: "PENDING",
+        decidedBy: null,
+        decidedAt: null,
+        decisionNote: null,
+        approvedExpiresAt: null,
+        createdAt: new Date().toISOString(),
+        resolvedCategory: testSubscription.displayName,
+        routedTo: "APP_ADMINS",
+        approvers: [],
+        displayLabel: testSubscription.displayName,
+      }),
       list: async () => {
         const subscriptions = overrides.subscriptions ?? [testSubscription];
         return { subscriptions, total: subscriptions.length };

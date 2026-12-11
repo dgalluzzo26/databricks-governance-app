@@ -187,6 +187,7 @@ class ServiceContainer:
             app_settings,
             workspace,
         )
+        access_requests._reconcile_subscription = subscriptions.reconcile  # noqa: SLF001
         return cls(
             config=config,
             workspace=workspace,

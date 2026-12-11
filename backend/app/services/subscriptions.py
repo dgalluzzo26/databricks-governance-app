@@ -17,6 +17,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from backend.app.core.errors import ForbiddenError, InvalidRequestError, NotFoundError
+from backend.app.models.access_request import (
+    SUBSCRIPTION_REQUEST_KEY,
+    AccessRequest,
+    AccessRequestRouteKind,
+    AccessRequestStatus,
+)
 from backend.app.models.audit import AuditEvent
 from backend.app.models.principal import PrincipalKind
 from backend.app.models.subscription import (
@@ -24,13 +30,17 @@ from backend.app.models.subscription import (
     DATA_KINDS,
     UC_PRIVILEGES,
     PrivilegePreset,
+    RequestSubscriptionAccessBody,
     ResourceSelector,
     SecurableKind,
     Subscription,
+    SubscriptionCatalogItem,
+    SubscriptionCatalogList,
     SubscriptionDecision,
     SubscriptionDraft,
     SubscriptionList,
     SubscriptionOptions,
+    SubscriptionPhase,
     SubscriptionPreview,
     SubscriptionResource,
     SubscriptionStatus,
@@ -147,6 +157,116 @@ class SubscriptionService:
             items = [s for s in items if self._can_see(s, actor, inventory=inventory)]
         return SubscriptionList(subscriptions=items, total=len(items))
 
+    def catalog(self, actor: CurrentUser) -> SubscriptionCatalogList:
+        """Self-service catalog of active/scheduled requestable subscriptions for any user."""
+        actor_lower = actor.user_name.lower()
+        actor_groups = {g.lower() for g in actor.groups}
+        pending_by_sub: dict[str, str] = {}
+        for req in self._storage.access_requests.list_for_requester(actor.user_name):
+            if (
+                req.attribute_key.lower() == SUBSCRIPTION_REQUEST_KEY
+                and req.status == AccessRequestStatus.PENDING
+            ):
+                pending_by_sub[req.attribute_value] = req.request_id
+
+        catalog_items: list[SubscriptionCatalogItem] = []
+        for sub in self._storage.subscriptions.list_subscriptions():
+            if not sub.requestable or sub.status != SubscriptionStatus.APPROVED:
+                continue
+            phase = sub.phase
+            if phase not in (
+                SubscriptionPhase.ACTIVE,
+                SubscriptionPhase.EXPIRING,
+                SubscriptionPhase.SCHEDULED,
+            ):
+                continue
+            is_member = any(
+                (s.principal_type == PrincipalKind.USER and s.principal_name.lower() == actor_lower)
+                or (s.principal_type == PrincipalKind.GROUP and s.principal_name.lower() in actor_groups)
+                for s in sub.subjects
+            )
+            matched_objects = sorted(
+                {
+                    g.full_name
+                    for g in (sub.last_sync.grants if sub.last_sync else [])
+                    if g.privilege.upper() not in ("USE CATALOG", "USE SCHEMA")
+                }
+            )
+            routed_to = (
+                AccessRequestRouteKind.CATEGORY_APPROVERS.value
+                if sub.approvers
+                else AccessRequestRouteKind.APP_ADMINS.value
+            )
+            catalog_items.append(
+                SubscriptionCatalogItem(
+                    subscription_id=sub.subscription_id,
+                    name=sub.name,
+                    display_name=sub.display_name,
+                    description=sub.description,
+                    phase=phase,
+                    starts_at=sub.starts_at,
+                    expires_at=sub.expires_at,
+                    resources=sub.resources,
+                    attributes=sub.attributes,
+                    matched_objects=matched_objects[:200],
+                    approvers=sub.approvers,
+                    routed_to=routed_to,
+                    is_member=is_member,
+                    pending_request_id=pending_by_sub.get(sub.subscription_id),
+                )
+            )
+        return SubscriptionCatalogList(items=catalog_items, total=len(catalog_items))
+
+    def request_join(
+        self,
+        subscription_id: str,
+        body: RequestSubscriptionAccessBody,
+        actor: CurrentUser,
+    ) -> AccessRequest:
+        """Submit a self-service request for the signed-in user to join a subscription."""
+        sub = self._storage.subscriptions.get_subscription(subscription_id)
+        if sub is None:
+            raise NotFoundError(f"Subscription {subscription_id} was not found")
+        if not sub.requestable:
+            raise ForbiddenError("This subscription is not open for self-service requests")
+        now = datetime.now(UTC)
+        if sub.status != SubscriptionStatus.APPROVED or _utc(sub.expires_at) <= now:
+            raise InvalidRequestError("This subscription is not currently active")
+        actor_lower = actor.user_name.lower()
+        actor_groups = {g.lower() for g in actor.groups}
+        already_member = any(
+            (s.principal_type == PrincipalKind.USER and s.principal_name.lower() == actor_lower)
+            or (s.principal_type == PrincipalKind.GROUP and s.principal_name.lower() in actor_groups)
+            for s in sub.subjects
+        )
+        if already_member:
+            raise InvalidRequestError("You already have access to this subscription")
+        if self._storage.access_requests.has_pending_for(
+            requester_name=actor.user_name,
+            attribute_key=SUBSCRIPTION_REQUEST_KEY,
+            attribute_value=sub.subscription_id,
+        ):
+            raise InvalidRequestError("You already have a pending request for this subscription")
+        request = AccessRequest(
+            request_id=str(uuid.uuid4()),
+            requester_name=actor.user_name,
+            attribute_key=SUBSCRIPTION_REQUEST_KEY,
+            attribute_value=sub.subscription_id,
+            requested_expires_at=_utc(sub.expires_at),
+            justification=body.justification,
+            status=AccessRequestStatus.PENDING,
+            created_at=now,
+            display_label=sub.display_name,
+        )
+        saved = self._storage.access_requests.save(request)
+        self._audit(
+            "subscription.join_requested",
+            actor,
+            sub,
+            {"request_id": saved.request_id},
+        )
+        return self._requests._with_routing(saved)  # noqa: SLF001
+
     def get(self, subscription_id: str, actor: CurrentUser) -> Subscription:
         """One subscription the caller may see."""
         subscription = self._storage.subscriptions.get_subscription(subscription_id)
@@ -219,6 +339,8 @@ class SubscriptionService:
             starts_at=starts_at,
             expires_at=expires_at,
             review_exempt=draft.review_exempt and actor.is_admin,
+            requestable=draft.requestable,
+            approvers=draft.approvers,
             subjects=draft.subjects,
             resources=draft.resources,
             attributes=draft.attributes,
@@ -251,6 +373,8 @@ class SubscriptionService:
                 "starts_at": starts_at,
                 "expires_at": expires_at,
                 "review_exempt": draft.review_exempt if actor.is_admin else current.review_exempt,
+                "requestable": draft.requestable,
+                "approvers": draft.approvers,
                 "subjects": draft.subjects,
                 "resources": draft.resources,
                 "attributes": draft.attributes,
@@ -493,6 +617,12 @@ class SubscriptionService:
                 raise InvalidRequestError(
                     f"'{subject.principal_name}' is an app-managed group; add people or real groups instead"
                 )
+        seen_approvers: set[tuple[str, str]] = set()
+        for approver in draft.approvers:
+            key = (approver.principal_type.value, approver.principal_name.lower())
+            if key in seen_approvers:
+                raise InvalidRequestError(f"Approver {approver.principal_name} is listed twice")
+            seen_approvers.add(key)
         for attribute in draft.attributes:
             definition = self._identity.get_definition(attribute.attribute_key)
             allowed = {v.lower() for v in (definition.allowed_values or [])}

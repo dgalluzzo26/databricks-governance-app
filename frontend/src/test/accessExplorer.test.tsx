@@ -177,4 +177,53 @@ describe("Access explorer views", () => {
     expect(screen.getAllByText("region").length).toBeGreaterThan(0);
     expect(screen.getByText("Inherited from demo.default.src_regions.region")).toBeInTheDocument();
   });
+
+  it("lets users browse available subscriptions in Access Explorer and submit a join request", async () => {
+    const user = userEvent.setup();
+    const services = fakeServices();
+    vi.spyOn(services.subscriptions, "catalog").mockResolvedValue({
+      total: 1,
+      items: [
+        {
+          subscriptionId: "sub-ent",
+          name: "enterprise_tables",
+          displayName: "Enterprise Reference Data",
+          description: "Broadly shareable summary tables",
+          phase: "ACTIVE",
+          startsAt: "2026-01-01T00:00:00Z",
+          expiresAt: "2027-01-01T00:00:00Z",
+          resources: [
+            {
+              selector: "TAG_MATCH",
+              securableKind: null,
+              fullName: null,
+              label: null,
+              conditions: [{ tagKey: "access_level", values: ["enterprise"], match: "EXACT" }],
+              levels: ["TABLE"],
+              preset: "READ",
+              privileges: [],
+            },
+          ],
+          attributes: [],
+          matchedObjects: ["dga_incidents.declarations.summary"],
+          approvers: [{ principalName: "data-steward@example.com", principalType: "USER" }],
+          routedTo: "category_approvers",
+          isMember: false,
+          pendingRequestId: null,
+        },
+      ],
+    });
+    const requestJoin = vi.spyOn(services.subscriptions, "requestJoin");
+    renderApp("/access-explorer", services);
+
+    await user.click(await screen.findByRole("tab", { name: /Subscriptions \(1\)/ }));
+    expect(await screen.findByText("Enterprise Reference Data")).toBeInTheDocument();
+    expect(screen.getByText(/data-steward@example\.com/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Request access" }));
+    await user.type(screen.getByPlaceholderText(/Why you need access/), "Need enterprise summary tables");
+    await user.click(screen.getByRole("button", { name: "Submit request" }));
+
+    expect(requestJoin).toHaveBeenCalledWith("sub-ent", "Need enterprise summary tables");
+  });
 });

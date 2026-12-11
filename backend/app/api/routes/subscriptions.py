@@ -13,9 +13,12 @@ import logging
 from fastapi import APIRouter
 
 from backend.app.api.deps import Container, User
+from backend.app.models.access_request import AccessRequest
 from backend.app.models.subscription import (
+    RequestSubscriptionAccessBody,
     SecurableKind,
     Subscription,
+    SubscriptionCatalogList,
     SubscriptionDecision,
     SubscriptionDraft,
     SubscriptionExtendRequest,
@@ -46,6 +49,23 @@ def _reconcile(container: Container, subscription: Subscription) -> Subscription
 def get_options(user: User, container: Container) -> SubscriptionOptions:
     """Wizard choices for the signed-in user. Any signed-in user."""
     return container.subscriptions.options(user)
+
+
+@router.get("/catalog", response_model=SubscriptionCatalogList)
+def list_subscription_catalog(user: User, container: Container) -> SubscriptionCatalogList:
+    """Self-service catalog of active/scheduled requestable subscriptions. Any signed-in user."""
+    return container.subscriptions.catalog(user)
+
+
+@router.post("/catalog/{subscription_id}/request", response_model=AccessRequest)
+def request_subscription_access(
+    subscription_id: str,
+    body: RequestSubscriptionAccessBody,
+    user: User,
+    container: Container,
+) -> AccessRequest:
+    """Apply to join a requestable subscription. Any signed-in user."""
+    return container.subscriptions.request_join(subscription_id, body, user)
 
 
 @router.get("", response_model=SubscriptionList)

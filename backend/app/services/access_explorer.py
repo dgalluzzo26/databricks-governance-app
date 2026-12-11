@@ -27,6 +27,7 @@ from backend.app.core.errors import InvalidRequestError, NotFoundError
 from backend.app.models.access_explorer import (
     AnalyzeTableRequest,
     ApproverPreview,
+    AvailableSubscription,
     ColumnAccessInsight,
     ColumnAccessState,
     ColumnTagMap,
@@ -44,7 +45,11 @@ from backend.app.models.access_explorer import (
     TreeTable,
     TreeTableList,
 )
-from backend.app.models.access_request import SENSITIVITY_ATTRIBUTE_KEY
+from backend.app.models.access_request import (
+    SENSITIVITY_ATTRIBUTE_KEY,
+    SUBSCRIPTION_REQUEST_KEY,
+    AccessRequestStatus,
+)
 from backend.app.models.mask_rule import MaskRuleKind
 from backend.app.models.user import CurrentUser
 from backend.app.services.access_requests import AccessRequestService
@@ -426,6 +431,8 @@ class AccessExplorerService:
         if dac is not None:
             summary_parts.append(f"data access tag {dac.attribute_value}")
 
+        available_subscriptions = self._available_subscriptions_for_table(f"{catalog}.{schema}.{table}", user)
+
         return TableAccessInsight(
             table_full_name=f"{catalog}.{schema}.{table}",
             securable_level="table",
@@ -437,6 +444,7 @@ class AccessExplorerService:
             row_filter=row_filter,
             row_filters=row_filters,
             suggestions=suggestions,
+            available_subscriptions=available_subscriptions,
             summary="; ".join(summary_parts),
         )
 
@@ -545,6 +553,66 @@ class AccessExplorerService:
             if grant_match:
                 names.append(sub.display_name or sub.name)
         return sorted(set(names), key=str.lower)
+
+    def _available_subscriptions_for_table(
+        self, full_name: str, user: CurrentUser | None
+    ) -> list[AvailableSubscription]:
+        """Return requestable active subscriptions covering ``full_name`` that ``user`` is not yet in."""
+        if user is None or self._subscriptions is None:
+            return []
+        parts = [p.strip("`").lower() for p in full_name.split(".") if p.strip("`")]
+        if len(parts) != 3:
+            return []
+        catalog, schema, table = parts
+        targets = {f"{catalog}.{schema}.{table}", f"{catalog}.{schema}", catalog}
+        me = {n.lower() for n in (user.user_name, user.email) if n}
+        groups = {g.lower() for g in user.attribute_groups}
+        read_privs = {"SELECT", "ALL PRIVILEGES"}
+
+        pending_by_sub: dict[str, str] = {}
+        if self._access_requests is not None:
+            for req in self._access_requests._storage.access_requests.list_for_requester(user.user_name):  # noqa: SLF001
+                if (
+                    req.attribute_key.lower() == SUBSCRIPTION_REQUEST_KEY
+                    and req.status == AccessRequestStatus.PENDING
+                ):
+                    pending_by_sub[req.attribute_value] = req.request_id
+
+        available: list[AvailableSubscription] = []
+        for sub in self._subscriptions.list_subscriptions():
+            if not sub.requestable or not sub.in_effect() or sub.last_sync is None or not sub.last_sync.active:
+                continue
+            already_member = any(
+                (s.principal_type.value == "USER" and s.principal_name.lower() in me)
+                or (s.principal_type.value == "GROUP" and s.principal_name.lower() in groups)
+                for s in sub.subjects
+            )
+            if already_member:
+                continue
+            grant_match = any(
+                g.privilege.upper() in read_privs and g.full_name.strip("`").lower() in targets
+                for g in sub.last_sync.grants
+            )
+            if not grant_match:
+                continue
+            approvers = [
+                ApproverPreview(principal_name=a.principal_name, principal_type=a.principal_type.value)
+                for a in sub.approvers
+            ]
+            available.append(
+                AvailableSubscription(
+                    subscription_id=sub.subscription_id,
+                    name=sub.name,
+                    display_name=sub.display_name,
+                    description=sub.description,
+                    expires_at=sub.expires_at,
+                    routed_to=RequestRouteKind.CATEGORY_APPROVERS if approvers else RequestRouteKind.APP_ADMINS,
+                    approvers=approvers,
+                    pending_request_id=pending_by_sub.get(sub.subscription_id),
+                )
+            )
+        available.sort(key=lambda item: item.display_name.lower())
+        return available
 
     def _data_access_suggestion(
         self,

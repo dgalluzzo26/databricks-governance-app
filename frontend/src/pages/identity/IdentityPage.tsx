@@ -961,15 +961,17 @@ function MyRequestsTable({
 }) {
   const columns: TableColumn<AccessRequest>[] = [
     { key: "attribute", label: "Attribute", value: (item) => item.attributeKey },
-    { key: "value", label: "Value", value: (item) => item.attributeValue },
+    { key: "value", label: "Value", value: (item) => item.displayLabel || item.attributeValue },
     {
       key: "routed",
       label: "Routed to",
       value: (item) =>
         item.routedTo === "category_approvers"
-          ? item.resolvedCategory
-            ? `category ${item.resolvedCategory}`
-            : "category approvers"
+          ? item.attributeKey === "subscription"
+            ? "subscription approvers"
+            : item.resolvedCategory
+              ? `category ${item.resolvedCategory}`
+              : "category approvers"
           : "app admins",
     },
     { key: "status", label: "Status", value: (item) => item.status },
@@ -996,13 +998,15 @@ function MyRequestsTable({
                   <code>{item.attributeKey}</code>
                 </td>
                 <td>
-                  <code>{item.attributeValue}</code>
+                  <code>{item.displayLabel || item.attributeValue}</code>
                 </td>
                 <td className={styles.muted}>
                   {item.routedTo === "category_approvers"
-                    ? item.resolvedCategory
-                      ? `category ${item.resolvedCategory}`
-                      : "category approvers"
+                    ? item.attributeKey === "subscription"
+                      ? "subscription approvers"
+                      : item.resolvedCategory
+                        ? `category ${item.resolvedCategory}`
+                        : "category approvers"
                     : "app admins"}
                 </td>
                 <td>

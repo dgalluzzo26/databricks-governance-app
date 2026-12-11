@@ -46,12 +46,12 @@ export function ApprovalsPage() {
     <div className={styles.stack}>
       <PageHeader
         title="Approvals"
-        description="Pending sensitivity, data-access, and row-filter requests plus any assignment expiring within 30 days."
+        description="Pending sensitivity, data-access, row-filter, and subscription requests plus any assignment expiring within 30 days."
       />
       <Card title="Inbox" actions={data ? <Badge>{data.total}</Badge> : null}>
         <p className={styles.muted}>
-          Category and dimension approvers decide matching requests; when none are configured for a
-          path, app admins review.
+          Category, dimension, and subscription approvers decide matching requests; when none are configured,
+          app admins review.
         </p>
         {isPending && <Spinner label="Loading approvals" />}
         {error && <ErrorAlert error={error} title="Could not load approvals" />}
@@ -64,16 +64,29 @@ export function ApprovalsPage() {
               const key = keyFor(item);
               const expiry = draftExpiry[key] ?? toLocalInput(item.expiresAt);
               const note = draftNote[key] ?? "";
+              const isSubscription = item.request?.attributeKey === "subscription";
               return (
                 <div key={key} className={styles.approvalCard}>
                   <div className={styles.toolbar}>
-                    <Badge tone={item.kind === "RENEWAL" ? "warning" : "info"}>{item.kind}</Badge>
-                    <code>
-                      {item.request?.attributeKey ?? item.assignment?.attributeKey ?? "sensitivity"}=
-                      {item.attributeValue}
-                    </code>
+                    <Badge tone={item.kind === "RENEWAL" ? "warning" : "info"}>
+                      {isSubscription ? "SUBSCRIPTION" : item.kind}
+                    </Badge>
+                    {isSubscription ? (
+                      <strong>{item.request?.displayLabel || item.attributeValue}</strong>
+                    ) : (
+                      <code>
+                        {item.request?.attributeKey ?? item.assignment?.attributeKey ?? "sensitivity"}=
+                        {item.attributeValue}
+                      </code>
+                    )}
                     <span className={styles.muted}>{item.principalName}</span>
-                    {item.resolvedCategory ? (
+                    {isSubscription ? (
+                      item.request?.routedTo === "category_approvers" ? (
+                        <Badge>subscription approvers</Badge>
+                      ) : (
+                        <Badge tone="warning">app admins</Badge>
+                      )
+                    ) : item.resolvedCategory ? (
                       <Badge>via {item.resolvedCategory}</Badge>
                     ) : (
                       <Badge tone="warning">app admins</Badge>
@@ -83,17 +96,26 @@ export function ApprovalsPage() {
                     <div className={styles.muted}>Justification: {item.request.justification}</div>
                   )}
                   <div className={styles.formGrid}>
-                    <label className={styles.field}>
-                      <span className={styles.label}>Approve until</span>
-                      <input
-                        className={styles.input}
-                        type="datetime-local"
-                        value={expiry}
-                        onChange={(event) =>
-                          setDraftExpiry((current) => ({ ...current, [key]: event.target.value }))
-                        }
-                      />
-                    </label>
+                    {isSubscription ? (
+                      <div className={styles.field}>
+                        <span className={styles.label}>Membership expires</span>
+                        <span className={styles.muted}>
+                          Inherits subscription end date ({new Date(item.expiresAt ?? "").toLocaleString()})
+                        </span>
+                      </div>
+                    ) : (
+                      <label className={styles.field}>
+                        <span className={styles.label}>Approve until</span>
+                        <input
+                          className={styles.input}
+                          type="datetime-local"
+                          value={expiry}
+                          onChange={(event) =>
+                            setDraftExpiry((current) => ({ ...current, [key]: event.target.value }))
+                          }
+                        />
+                      </label>
+                    )}
                     <label className={styles.fieldGrow}>
                       <span className={styles.label}>Note</span>
                       <input
@@ -112,12 +134,12 @@ export function ApprovalsPage() {
                         <button
                           type="button"
                           className={`${styles.button} ${styles.buttonPrimary}`}
-                          disabled={!expiry || approveRequest.isPending}
+                          disabled={(!isSubscription && !expiry) || approveRequest.isPending}
                           onClick={() =>
                             void approveRequest.mutateAsync({
                               requestId: item.request!.requestId,
                               body: {
-                                expiresAt: new Date(expiry).toISOString(),
+                                ...(isSubscription ? {} : { expiresAt: new Date(expiry).toISOString() }),
                                 note: note.trim() || null,
                               },
                             })
