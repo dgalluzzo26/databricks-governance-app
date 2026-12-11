@@ -91,6 +91,16 @@ function Detail({ subscription: s }: { subscription: Subscription }) {
                 Revoke
               </button>
             )}
+            {canManage && s.status === "REVOKED" && (
+              <button
+                type="button"
+                className={`${shared.button} ${shared.buttonPrimary}`}
+                disabled={action.isPending}
+                onClick={() => run({ kind: "reactivate", id })}
+              >
+                Re-enable
+              </button>
+            )}
             {isAdmin && ended && (
               <button
                 type="button"

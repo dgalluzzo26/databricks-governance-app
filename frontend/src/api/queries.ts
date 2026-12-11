@@ -1932,7 +1932,7 @@ export function useSubscriptionAction() {
       action:
         | { kind: "approve" | "deny"; id: string; note?: string }
         | { kind: "extend"; id: string; expiresAt: string }
-        | { kind: "revoke" | "sync" | "delete"; id: string },
+        | { kind: "revoke" | "reactivate" | "sync" | "delete"; id: string },
     ) => {
       switch (action.kind) {
         case "approve":
@@ -1942,6 +1942,8 @@ export function useSubscriptionAction() {
           return api.subscriptions.extend(action.id, action.expiresAt);
         case "revoke":
           return api.subscriptions.revoke(action.id);
+        case "reactivate":
+          return api.subscriptions.reactivate(action.id);
         case "sync":
           return api.subscriptions.sync(action.id);
         case "delete":

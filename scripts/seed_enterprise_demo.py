@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from seed_data_governance_demo import (  # noqa: E402
+    ACCESS_LEVEL_TAG,
     ACCESS_TAG,
     ALL_TYPES_SCHEMA,
     ALL_TYPES_SENSITIVITY_LEAVES,
@@ -45,6 +46,7 @@ from seed_data_governance_demo import (  # noqa: E402
     build_all_types,
     ensure_all_types_policies,
     ensure_tag_policy,
+    is_enterprise_table,
     tag_clause,
 )
 
@@ -667,13 +669,19 @@ def table_spec(unit: BusinessUnit, sub: Subdomain, table: str) -> TableSpec:
         vals = [str(i), *mid_vals, f"'{STATES[(i - 1) % len(STATES)]}'", f"{i * 1250.5:.2f}"]
         rows.append("(" + ", ".join(vals) + ")")
 
+    enterprise = is_enterprise_table(table)
     column_tags = {name: _sensitive_tags(path, leaf) for name, leaf in focus}
-    column_tags["state"] = {"row_filter": f"{unit.slug}.state"}
+    if not enterprise:
+        column_tags["state"] = {"row_filter": f"{unit.slug}.state"}
     return TableSpec(
         name=table,
         columns_sql=columns_sql,
         rows_sql=", ".join(rows),
-        table_tags={ACCESS_TAG: path, REVIEW_TAG: REVIEW_VALUE},
+        table_tags={
+            ACCESS_TAG: path,
+            REVIEW_TAG: REVIEW_VALUE,
+            ACCESS_LEVEL_TAG: "enterprise" if enterprise else "restricted",
+        },
         column_tags=column_tags,
     )
 

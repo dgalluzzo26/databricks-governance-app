@@ -115,6 +115,13 @@ def revoke_subscription(subscription_id: str, user: User, container: Container) 
     return _reconcile(container, revoked)
 
 
+@router.post("/{subscription_id}/reactivate", response_model=Subscription)
+def reactivate_subscription(subscription_id: str, user: User, container: Container) -> Subscription:
+    """Re-enable a revoked subscription (admins immediately; approvers obey approval setting)."""
+    reactivated = container.subscriptions.reactivate(subscription_id, user)
+    return _reconcile(container, reactivated)
+
+
 @router.post("/{subscription_id}/sync", response_model=SubscriptionSyncState)
 def sync_subscription(subscription_id: str, user: User, container: Container) -> SubscriptionSyncState:
     """Reconcile one subscription now (admins or the creator)."""

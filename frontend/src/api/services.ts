@@ -1334,6 +1334,11 @@ export class SubscriptionsApi {
     return this.http.post<Subscription>(`/subscriptions/${encodeURIComponent(subscriptionId)}/revoke`);
   }
 
+  /** `POST /subscriptions/{id}/reactivate` — re-enable a revoked subscription. */
+  reactivate(subscriptionId: string): Promise<Subscription> {
+    return this.http.post<Subscription>(`/subscriptions/${encodeURIComponent(subscriptionId)}/reactivate`);
+  }
+
   /** `POST /subscriptions/{id}/sync` — reconcile now. */
   sync(subscriptionId: string): Promise<SubscriptionSyncState> {
     return this.http.post<SubscriptionSyncState>(`/subscriptions/${encodeURIComponent(subscriptionId)}/sync`);

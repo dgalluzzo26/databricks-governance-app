@@ -75,15 +75,23 @@ def test_catalog_names_use_dga_prefix(seed: ModuleType) -> None:
 def test_subdomain_tables_use_new_tag_keys_only(seed: ModuleType) -> None:
     records, summary = seed.subdomain_tables("finance", "budget")
     assert (records.name, summary.name) == ("records", "summary")
-    assert records.table_tags == {"access_path": "finance.budget", "data_governance_status": "ready"}
-    assert summary.table_tags == records.table_tags
+    assert records.table_tags == {
+        "access_path": "finance.budget",
+        "data_governance_status": "ready",
+        "access_level": "restricted",
+    }
+    assert summary.table_tags == {
+        "access_path": "finance.budget",
+        "data_governance_status": "ready",
+        "access_level": "enterprise",
+    }
 
     all_tag_keys = set(records.table_tags) | {key for tags in records.column_tags.values() for key in tags}
     assert "data_access_control" not in all_tag_keys
     assert "sensitivity_category" not in all_tag_keys
     assert {"access_path", "sensitivity", "mask_rule"} <= all_tag_keys
     assert records.column_tags["state"]["row_filter"] == "finance.state"
-    assert summary.column_tags["state"]["row_filter"] == "finance.state"
+    assert "state" not in summary.column_tags
 
 
 def test_each_domain_has_a_sensitive_focus_column(seed: ModuleType) -> None:

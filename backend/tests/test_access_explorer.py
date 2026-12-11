@@ -804,3 +804,56 @@ def test_analyze_reads_approver_routing_once_for_many_governed_columns(container
         approvers.list_configured_categories = original
     assert len([s for s in insight.suggestions if s.kind.value == "sensitivity"]) == 12
     assert calls["n"] == 1
+
+
+def test_data_access_suggestion_recognizes_active_subscription(container) -> None:  # noqa: ANN001
+    from datetime import UTC, datetime, timedelta
+
+    from backend.app.models.subscription import (
+        SecurableKind,
+        Subscription,
+        SubscriptionGrant,
+        SubscriptionStatus,
+        SubscriptionSubject,
+        SubscriptionSyncState,
+    )
+
+    service, sql = _explorer(container)
+    service._subscriptions = container.storage.subscriptions
+    sql.table_tags = [
+        {"tag_name": "access_path", "tag_value": "finance.budget"},
+        {"tag_name": "data_governance_status", "tag_value": "ready"},
+    ]
+    now = datetime.now(UTC)
+    container.storage.subscriptions.save_subscription(
+        Subscription(
+            subscription_id="sub-1",
+            name="enterprise_tables",
+            display_name="Enterprise Tables",
+            group_name="dac_subscription_enterprise_tables",
+            status=SubscriptionStatus.APPROVED,
+            starts_at=now - timedelta(hours=1),
+            expires_at=now + timedelta(days=30),
+            subjects=[SubscriptionSubject(principal_name="users", principal_type=PrincipalKind.GROUP)],
+            created_by="admin@example.com",
+            created_at=now,
+            updated_at=now,
+            last_sync=SubscriptionSyncState(
+                synced_at=now,
+                active=True,
+                grants=[
+                    SubscriptionGrant(
+                        securable_kind=SecurableKind.TABLE,
+                        full_name="demo.default.customers",
+                        privilege="SELECT",
+                    )
+                ],
+            ),
+        )
+    )
+    insight = service.analyze_table(AnalyzeTableRequest(full_name="demo.default.customers"), _analyst())
+    dac = [s for s in insight.suggestions if s.kind.value == "data_access"]
+    assert len(dac) == 1
+    assert dac[0].already_held is True
+    assert dac[0].requestable is False
+    assert "Enterprise Tables" in dac[0].reason

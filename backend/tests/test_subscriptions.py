@@ -635,3 +635,16 @@ def test_co_approver_scope_visibility_and_editing() -> None:
         ia_sub.subscription_id, _draft(name="ia_shared", display_name="Active edit"), co_approver
     )
     assert edited_active.display_name == "Active edit"
+
+    # Revoke then re-enable: obeys approval flag for approvers and clears revoked fields.
+    revoked = service.revoke(ia_sub.subscription_id, co_approver)
+    assert revoked.status == SubscriptionStatus.REVOKED
+    service._app_settings.save_settings(AppSettings(subscriptions_require_admin_approval=True), ADMIN)
+    re_pending = service.reactivate(ia_sub.subscription_id, co_approver)
+    assert re_pending.status == SubscriptionStatus.PENDING_APPROVAL
+    assert re_pending.revoked_by is None
+
+    service.revoke(ia_sub.subscription_id, ADMIN)
+    re_active = service.reactivate(ia_sub.subscription_id, ADMIN)
+    assert re_active.status == SubscriptionStatus.APPROVED
+    assert re_active.revoked_by is None

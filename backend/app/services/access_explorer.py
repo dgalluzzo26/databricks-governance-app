@@ -153,6 +153,7 @@ class AccessExplorerService:
         data_access: DataAccessService | None = None,
         metadata_cache: TtlCache | None = None,
         workspace: WorkspaceClientFactory | None = None,
+        subscriptions: Any = None,
     ) -> None:
         self._config = config
         self._sql = sql
@@ -163,6 +164,7 @@ class AccessExplorerService:
         self._row_filters = row_filters
         self._access_requests = access_requests
         self._data_access = data_access
+        self._subscriptions = subscriptions
 
     def search_tables(self, query: str, *, limit: int = 40) -> TableSearchResult:
         """Find tables whose ``catalog.schema.table`` name contains a substring.
@@ -398,6 +400,7 @@ class AccessExplorerService:
             held,
             tags=object_tags,
             keys=(access_key, review_key, review_value),
+            user=user,
         )
         if dac is not None:
             suggestions = [dac, *suggestions]
@@ -508,6 +511,41 @@ class AccessExplorerService:
                 out[key] = str(item.tag_value).strip()
         return out
 
+    def _subscriptions_covering_table(self, full_name: str, user: CurrentUser | None) -> list[str]:
+        """Return display names of active subscriptions that grant ``user`` read access to ``full_name``."""
+        if user is None or self._subscriptions is None:
+            return []
+        parts = [p.strip("`").lower() for p in full_name.split(".") if p.strip("`")]
+        if len(parts) != 3:
+            return []
+        catalog, schema, table = parts
+        targets = {
+            f"{catalog}.{schema}.{table}",
+            f"{catalog}.{schema}",
+            catalog,
+        }
+        me = {n.lower() for n in (user.user_name, user.email) if n}
+        groups = {g.lower() for g in user.attribute_groups}
+        read_privs = {"SELECT", "ALL PRIVILEGES"}
+        names: list[str] = []
+        for sub in self._subscriptions.list_subscriptions():
+            if not sub.in_effect() or sub.last_sync is None or not sub.last_sync.active:
+                continue
+            subject_match = any(
+                (s.principal_type.value == "USER" and s.principal_name.lower() in me)
+                or (s.principal_type.value == "GROUP" and s.principal_name.lower() in groups)
+                for s in sub.subjects
+            )
+            if not subject_match:
+                continue
+            grant_match = any(
+                g.privilege.upper() in read_privs and g.full_name.strip("`").lower() in targets
+                for g in sub.last_sync.grants
+            )
+            if grant_match:
+                names.append(sub.display_name or sub.name)
+        return sorted(set(names), key=str.lower)
+
     def _data_access_suggestion(
         self,
         level: str,
@@ -516,6 +554,7 @@ class AccessExplorerService:
         *,
         tags: dict[str, str] | None = None,
         keys: tuple[str, str, str] | None = None,
+        user: CurrentUser | None = None,
     ) -> SuggestedAttribute | None:
         """Build a data-access suggestion when the object has both required tags.
 
@@ -541,9 +580,15 @@ class AccessExplorerService:
         definition = self._definition_for_access_tag(access_key)
         attribute_key = (definition.key if definition is not None else access_key).lower()
         held_values = {v.lower() for v in held.get(attribute_key, set())}
-        already = access_value.lower() in held_values or any(
+        already_by_attr = access_value.lower() in held_values or any(
             access_value.lower().startswith(f"{h}.") for h in held_values
         )
+        via_subscriptions = (
+            self._subscriptions_covering_table(full_name, user)
+            if level == "table" and not already_by_attr
+            else []
+        )
+        already = already_by_attr or bool(via_subscriptions)
         allowed = {v.lower() for v in (definition.allowed_values if definition else [])}
         requestable = (
             not already and definition is not None and (not allowed or access_value.lower() in allowed)
@@ -575,8 +620,11 @@ class AccessExplorerService:
             if routed_to == RequestRouteKind.CATEGORY_APPROVERS and approvers
             else "app admins"
         )
-        if already:
+        if already_by_attr:
             reason = f"You already hold {attribute_key}={access_value}"
+        elif via_subscriptions:
+            label = "subscription" if len(via_subscriptions) == 1 else "subscriptions"
+            reason = f"You already have access via {label} {', '.join(via_subscriptions)}"
         elif definition is None:
             reason = (
                 f"{level.title()} is tagged {access_value}, but no Identity attribute is linked "

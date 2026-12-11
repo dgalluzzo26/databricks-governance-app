@@ -320,6 +320,30 @@ class SubscriptionService:
         self._audit("subscription.revoked", actor, updated, {})
         return updated
 
+    def reactivate(self, subscription_id: str, actor: CurrentUser) -> Subscription:
+        """Re-enable a revoked subscription (admins immediately; approvers obey approval flag)."""
+        current = self.get(subscription_id, actor)
+        if current.status != SubscriptionStatus.REVOKED:
+            raise InvalidRequestError("Only revoked subscriptions can be re-enabled")
+        now = datetime.now(UTC)
+        if _utc(current.expires_at) <= now:
+            raise InvalidRequestError("This subscription has already passed its end time")
+        app = self._app_settings.get_settings()
+        pending = not actor.is_admin and app.subscriptions_require_admin_approval
+        updated = current.model_copy(
+            update={
+                "status": SubscriptionStatus.PENDING_APPROVAL if pending else SubscriptionStatus.APPROVED,
+                "revoked_by": None,
+                "revoked_at": None,
+                "decided_by": None if pending else actor.user_name,
+                "decided_at": None if pending else now,
+                "updated_at": now,
+            }
+        )
+        self._storage.subscriptions.save_subscription(updated)
+        self._audit("subscription.reactivated", actor, updated, {"status": updated.status.value})
+        return updated
+
     def delete(self, subscription_id: str, actor: CurrentUser) -> None:
         """Delete a subscription that no longer holds access (app admins)."""
         self._require_admin(actor)

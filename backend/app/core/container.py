@@ -218,6 +218,7 @@ class ServiceContainer:
                 data_access,
                 metadata_cache,
                 workspace,
+                subscriptions=storage.subscriptions,
             ),
             attribute_explorer=attribute_explorer,
             my_access=my_access,

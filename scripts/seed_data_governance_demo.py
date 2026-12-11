@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -46,6 +47,30 @@ SENSITIVITY_TAG = "sensitivity"
 REVIEW_TAG = "data_governance_status"
 REVIEW_VALUE = "ready"
 ENROLLMENT_TAG = "data_access_controlled"
+ACCESS_LEVEL_TAG = "access_level"
+ACCESS_LEVEL_VALUES = ("enterprise", "restricted")
+ENTERPRISE_TABLE_PATTERN = re.compile(
+    r"(declaration|summary|catalog|communities|flood_map|hazard_map|risk_map|"
+    r"public_alert|alert_channel|bulletin|guidance|policy_library|standards|"
+    r"directory|outreach|curriculum|course|exercise|readiness|forecast|weather|"
+    r"advisories|fema_region|open_data|published|kpi|scorecard|benchmark|lessons_learned)",
+    re.I,
+)
+
+
+def is_enterprise_table(table_name: str) -> bool:
+    """Return True for broadly-shareable summary / reference tables."""
+    return table_name != "all_data_types" and bool(ENTERPRISE_TABLE_PATTERN.search(table_name))
+
+
+def ensure_access_level_policy(profile: str) -> None:
+    """Ensure the ``access_level`` governed tag policy exists with enterprise/restricted."""
+    ensure_tag_policy(
+        profile,
+        ACCESS_LEVEL_TAG,
+        "Table-level shareability: enterprise (broadly shareable with column masks) or restricted (domain-scoped access_path only)",
+        list(ACCESS_LEVEL_VALUES),
+    )
 DEFAULT_WAREHOUSE_ID = "792fe1551d747110"
 STATES = ("CA", "NY", "TX", "FL", "WA", "CO", "VA", "IL")
 ROWS_RECORDS = 10
@@ -218,7 +243,7 @@ def subdomain_tables(domain: str, sub: str) -> list[TableSpec]:
             f"{focus_col} STRING, state STRING, amount_usd DOUBLE"
         ),
         insert_sql=", ".join(record_rows),
-        table_tags=table_tags,
+        table_tags={**table_tags, ACCESS_LEVEL_TAG: "restricted"},
         column_tags={
             "full_name": _sensitive_tags(path, "PII.Name"),
             "email": _sensitive_tags(path, "PII.Email"),
@@ -235,8 +260,8 @@ def subdomain_tables(domain: str, sub: str) -> list[TableSpec]:
         name="summary",
         columns_sql="period STRING, state STRING, record_count BIGINT, total_amount DOUBLE",
         insert_sql=", ".join(summary_rows),
-        table_tags=table_tags,
-        column_tags={"state": {"row_filter": f"{domain}.state"}},
+        table_tags={**table_tags, ACCESS_LEVEL_TAG: "enterprise"},
+        column_tags={},
     )
     return [records, summary]
 
@@ -501,7 +526,9 @@ def build_all_types(sql: DatabricksSql, catalog: str, unit: str) -> None:
             "(" + ", ".join(c.value(i) for c in ALL_TYPES) + ")" for i in range(1, ALL_TYPES_ROWS + 1)
         )
         sql.execute(f"INSERT INTO {fqn} VALUES {rows}")
-    sql.execute(f"ALTER TABLE {fqn} SET TAGS ({tag_clause({ACCESS_TAG: path, REVIEW_TAG: REVIEW_VALUE})})")
+    sql.execute(
+        f"ALTER TABLE {fqn} SET TAGS ({tag_clause({ACCESS_TAG: path, REVIEW_TAG: REVIEW_VALUE, ACCESS_LEVEL_TAG: 'restricted'})})"
+    )
     for column in ALL_TYPES:
         sql.execute(
             f"ALTER TABLE {fqn} ALTER COLUMN `{column.name}` SET TAGS ({tag_clause(column.tags(path, unit))})"
@@ -509,13 +536,14 @@ def build_all_types(sql: DatabricksSql, catalog: str, unit: str) -> None:
 
 
 def ensure_all_types_policies(profile: str) -> None:
-    """Make sure the data_type tag policy has every value the all-data-types table uses."""
+    """Make sure the data_type and access_level tag policies have all required values."""
     ensure_tag_policy(
         profile,
         "data_type",
         "Spark type family for column masks (geometry and geography drive the geo policies)",
         list(ALL_TYPES_DATA_TYPES),
     )
+    ensure_access_level_policy(profile)
 
 
 def ensure_policies(profile: str) -> None:
