@@ -120,20 +120,22 @@ def test_sync_usd_counts_only_warehouse_and_job_records_in_run_windows() -> None
         _UsageRecord(_at(day, 10), _at(day, 11), day, "SQL", None),
     ]
     runs = [_run(_at(day, 10, 15), _at(day, 10, 30))]
-    # SQL: 10.0 * 0.25 = 2.5; JOBS: 6.0 * 0.5 = 3.0
-    assert sync_usd(records, runs) == pytest.approx(5.5)
+    # Each overlapping billing record counts in full: SQL 10.0 + JOBS 6.0.
+    assert sync_usd(records, runs) == pytest.approx(16.0)
 
 
-def test_sync_usd_sums_across_runs_and_ignores_unfinished_runs() -> None:
+def test_sync_usd_counts_each_record_once_and_ignores_unfinished_runs() -> None:
     day = date(2026, 11, 10)
-    records = [_UsageRecord(_at(day, 10), _at(day, 12), day, "SQL", 8.0)]
-    runs = [
-        _run(_at(day, 10), _at(day, 10, 30)),  # 0.25 of the hour
-        _run(_at(day, 11), _at(day, 11, 30)),  # 0.5 of the hour
-        SimpleNamespace(started_at=_at(day, 11, 45), finished_at=None),  # still running: ignored
+    records = [
+        _UsageRecord(_at(day, 10), _at(day, 11), day, "SQL", 8.0),
+        _UsageRecord(_at(day, 14), _at(day, 15), day, "SQL", 5.0),  # no sync in this hour
     ]
-    # The record spans two hours ($8). Each 30-minute run covers a quarter of that span: 2.0 + 2.0.
-    assert sync_usd(records, runs) == pytest.approx(8.0 * 0.25 + 8.0 * 0.25)
+    runs = [
+        _run(_at(day, 10), _at(day, 10, 30)),
+        _run(_at(day, 10, 40), _at(day, 10, 50)),  # second run in the same hour: no double count
+        SimpleNamespace(started_at=_at(day, 14, 45), finished_at=None),  # still running: ignored
+    ]
+    assert sync_usd(records, runs) == pytest.approx(8.0)
 
 
 # --- report -------------------------------------------------------------------------------------
@@ -191,8 +193,8 @@ def test_report_builds_daily_series_and_summary() -> None:
     assert report.lakebase_endpoint_id == "ep-noisy-forest-d2p43vti"
     assert report.unpriced_records == 1
     assert report.sync_count == 1
-    assert report.sync_usd == pytest.approx(2.5 + 3.0)
-    assert report.avg_usd_per_sync == pytest.approx(5.5)
+    assert report.sync_usd == pytest.approx(10.0 + 6.0)
+    assert report.avg_usd_per_sync == pytest.approx(16.0)
     assert "lags" in report.lag_note
 
 

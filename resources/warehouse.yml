@@ -13,7 +13,8 @@ resources:
       enable_serverless_compute: true
       min_num_clusters: ${var.warehouse_min_clusters}
       max_num_clusters: ${var.warehouse_max_clusters}
-      auto_stop_mins: 10
+      # Serverless resumes in seconds, so a short idle timeout only trims the post-sync tail.
+      auto_stop_mins: 1
       permissions:
         - service_principal_name: ${resources.apps.governance_app.service_principal_client_id}
           level: CAN_USE

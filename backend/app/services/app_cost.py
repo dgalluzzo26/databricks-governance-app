@@ -5,8 +5,9 @@ Admin SP, which is a billing admin. Four billing sources are used:
 
 - ``APPS`` usage with this app's ``app_id``: always-on compute, reported per day.
 - ``SQL`` usage on the app's dedicated warehouse and ``JOBS`` usage on the sync job. These
-  count toward a sync only inside that sync's start and finish window, pro-rated by time.
-  Hourly warehouse records are split in proportion to the overlap.
+  count toward a sync when a billing hour overlaps that sync's start and finish window. Each
+  such hour is counted once, in full, because billing is hourly and the warehouse keeps running
+  through its auto-stop tail after a sync.
 - ``LAKEBASE`` / ``DATABASE`` usage for this app's Lakebase endpoint (``usage_metadata.endpoint_id``
   derived from ``PGHOST`` / ``LAKEBASE_ENDPOINT``). Always-on OLTP; not attributed to syncs.
 
@@ -119,22 +120,30 @@ def _overlap_fraction(start: datetime, end: datetime, run_start: datetime, run_e
 
 
 def sync_usd(records: list[_UsageRecord], runs: list[DataAccessRun]) -> float:
-    """Warehouse and job cost that falls inside the given sync runs, in USD.
+    """Warehouse and job cost for billing hours that overlap the given sync runs, in USD.
+
+    Billing is hourly, and a sync's warehouse time is followed by the warehouse's auto-stop
+    tail, so a partial-hour split would understate the cost. Each billing record that overlaps
+    any finished run is counted once, in full. Warehouse hours can also include app user
+    queries, so the warehouse part is an upper bound on sync cost.
 
     Args:
         records: Priced billing records (only ``SQL`` and ``JOBS`` count toward syncs).
         runs: Finished sync runs; each run's start and finish bound its window.
 
     Returns:
-        The pro-rated USD total across all runs.
+        The USD total across all runs, with each billing record counted at most once.
     """
     windows = [(run.started_at, run.finished_at) for run in runs if run.finished_at is not None]
     total = 0.0
     for record in records:
         if record.origin not in ("SQL", "JOBS") or record.usd is None:
             continue
-        for run_start, run_end in windows:
-            total += record.usd * _overlap_fraction(record.start, record.end, run_start, run_end)
+        if any(
+            _overlap_fraction(record.start, record.end, run_start, run_end) > 0
+            for run_start, run_end in windows
+        ):
+            total += record.usd
     return total
 
 

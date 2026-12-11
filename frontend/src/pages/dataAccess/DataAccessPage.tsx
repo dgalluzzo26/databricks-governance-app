@@ -248,7 +248,7 @@ export function DataAccessPage() {
 /** Run-history columns. Keys match the backend `RUN_HISTORY_READERS` whitelist. */
 const RUN_HISTORY_COLUMNS: TableColumn<unknown>[] = [
   { key: "when", label: "When", sortable: true, filterable: true },
-  { key: "elapsed", label: "Elapsed", sortable: true, filterable: true },
+  { key: "elapsed", label: "Execution", sortable: true, filterable: true },
   { key: "status", label: "Status", sortable: true, filterable: true },
   { key: "trigger", label: "Trigger", sortable: true, filterable: true },
   { key: "changes", label: "Add / revoke / conflicts", sortable: true, filterable: true },

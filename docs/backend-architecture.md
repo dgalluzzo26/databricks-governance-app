@@ -234,8 +234,9 @@ through `quote_identifier` and literals through `string_literal`; never interpol
   Postgres spend for this app's endpoint, and the warehouse and job cost of each sync. App compute
   is matched by `usage_metadata.app_id`, Lakebase by `usage_metadata.endpoint_id` (from `PGHOST` /
   `LAKEBASE_ENDPOINT`), warehouse cost by the dedicated warehouse, and job cost by the sync job.
-  Warehouse and job cost count toward a sync only inside that run's start and finish time,
-  pro-rated by time; Lakebase is always-on and is not attributed to syncs. Costs use list prices,
+  Warehouse and job cost count toward a sync when a billing hour overlaps that run's start and
+  finish time; each such hour counts once, in full (billing is hourly and the warehouse keeps
+  running through its auto-stop tail). Lakebase is always-on and is not attributed to syncs. Costs use list prices,
   not invoice amounts, and billing data lags by up to about a day. Reports are cached for 15
   minutes; failed reads are reported as unavailable and are not cached.
 
