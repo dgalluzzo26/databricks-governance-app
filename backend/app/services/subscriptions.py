@@ -258,7 +258,7 @@ class SubscriptionService:
             created_at=now,
             display_label=sub.display_name,
         )
-        saved = self._storage.access_requests.save(request)
+        saved = self._storage.access_requests.create(request)
         self._audit(
             "subscription.join_requested",
             actor,

@@ -405,7 +405,7 @@ class InMemoryAccessRequestRepository(AccessRequestRepository):
         return sorted(items, key=lambda r: r.created_at, reverse=True)
 
     def save(self, request: AccessRequest) -> AccessRequest:
-        """Replace the stored row for ``request.request_id``.
+        """Replace the stored row for ``request.request_id`` if it exists (mirrors Lakebase UPDATE).
 
         Args:
             request: Request to persist.
@@ -414,7 +414,8 @@ class InMemoryAccessRequestRepository(AccessRequestRepository):
             The same ``request`` instance that was stored.
         """
         with self._lock:
-            self._items[request.request_id] = request
+            if request.request_id in self._items:
+                self._items[request.request_id] = request
         return request
 
     def has_pending_for(self, *, requester_name: str, attribute_key: str, attribute_value: str) -> bool:

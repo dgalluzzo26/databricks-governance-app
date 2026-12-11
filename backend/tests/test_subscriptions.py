@@ -733,6 +733,11 @@ def test_subscription_approvers_catalog_and_join_approval() -> None:
     assert req1.display_label == "IA Catalog Bundle"
     assert [a.principal_name for a in req1.approvers] == ["sub-owner@example.com"]
 
+    # Bob's request shows up in his own My requests list.
+    mine = access_requests.list_mine(regular_user)
+    assert [r.request_id for r in mine.requests] == [req1.request_id]
+    assert mine.requests[0].display_label == "IA Catalog Bundle"
+
     # Sub-owner sees req1 in inbox; non-approver cannot approve.
     owner_inbox = access_requests.approvals_inbox(sub_approver)
     assert [i.request.request_id for i in owner_inbox.items if i.request] == [req1.request_id]
@@ -762,3 +767,89 @@ def test_subscription_approvers_catalog_and_join_approval() -> None:
     updated_open = storage.subscriptions.get_subscription(admin_only_approver.subscription_id)
     assert updated_open is not None
     assert any(s.principal_name == "bob@example.com" for s in updated_open.subjects)
+
+
+def test_subscription_30_day_renewal_in_approvals_inbox() -> None:
+    """Subscriptions expiring within 30 days surface in Approvals for their approvers/admins."""
+    from backend.app.models.access_request import (
+        ApprovalItemKind,
+        DecideAccessRequestBody,
+    )
+    from backend.app.models.subscription import SubscriptionApprover
+    from backend.app.models.user import CurrentUser
+    from backend.app.services.access_requests import AccessRequestService
+
+    engine, storage, _sql, _da, identity, _ = _engine()
+    access_requests = AccessRequestService(storage, identity)
+    service = _service(engine, storage, identity, access_service=access_requests)
+    reconciled: list[str] = []
+    access_requests._reconcile_subscription = lambda sub_id: reconciled.append(sub_id)  # noqa: SLF001
+
+    sub_approver = CurrentUser(
+        user_name="sub-owner@example.com",
+        email="sub-owner@example.com",
+        display_name="Sub Owner",
+        is_admin=False,
+        is_approver=False,
+        groups=[],
+    )
+    now = datetime.now(UTC)
+
+    # Expiring in 10 days (within 30-day renewal window), with explicit approver.
+    expiring_sub = service.create(
+        _draft(
+            name="expiring_soon",
+            display_name="Expiring Soon Bundle",
+            expires_at=now + timedelta(days=10),
+            approvers=[
+                SubscriptionApprover(principal_name="sub-owner@example.com", principal_type=PrincipalKind.USER)
+            ],
+        ),
+        ADMIN,
+    )
+    # Expiring in 60 days (outside 30-day renewal window).
+    service.create(
+        _draft(
+            name="far_future",
+            display_name="Far Future Bundle",
+            expires_at=now + timedelta(days=60),
+        ),
+        ADMIN,
+    )
+    # Expiring in 15 days, no explicit approvers -> admin only.
+    admin_expiring = service.create(
+        _draft(
+            name="admin_expiring",
+            display_name="Admin Expiring Bundle",
+            expires_at=now + timedelta(days=15),
+        ),
+        ADMIN,
+    )
+
+    # Sub approver sees only their expiring subscription.
+    owner_inbox = access_requests.approvals_inbox(sub_approver)
+    assert [(i.kind, i.subscription_id) for i in owner_inbox.items] == [
+        (ApprovalItemKind.SUBSCRIPTION_RENEWAL, expiring_sub.subscription_id)
+    ]
+
+    # Admin sees both expiring subscriptions (not far_future).
+    admin_inbox = access_requests.approvals_inbox(ADMIN)
+    assert {i.subscription_id for i in admin_inbox.items if i.kind == ApprovalItemKind.SUBSCRIPTION_RENEWAL} == {
+        expiring_sub.subscription_id,
+        admin_expiring.subscription_id,
+    }
+
+    # Approving renewal extends expires_at, reconciles, and removes it from the 30-day window.
+    new_end = now + timedelta(days=120)
+    renewed = access_requests.approve_subscription_renewal(
+        expiring_sub.subscription_id,
+        DecideAccessRequestBody(expires_at=new_end, note="Extended for Q2"),
+        sub_approver,
+    )
+    assert renewed.expires_at == new_end
+    assert reconciled == [expiring_sub.subscription_id]
+    assert access_requests.approvals_inbox(sub_approver).items == []
+
+    # Dismissing hides admin_expiring for its current expiry.
+    access_requests.dismiss_subscription_renewal(admin_expiring.subscription_id, ADMIN)
+    assert access_requests.approvals_inbox(ADMIN).items == []

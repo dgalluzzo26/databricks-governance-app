@@ -1220,6 +1220,45 @@ export function useDismissRenewal() {
 }
 
 /**
+ * Extends an expiring subscription from the approvals inbox
+ * (`POST /identity/renewals/subscriptions/{id}/approve`).
+ */
+export function useApproveSubscriptionRenewal() {
+  const api = useApi();
+  const client = useQueryClient();
+  return useMutation({
+    meta: { busyMessage: "Renewing subscription…" },
+    mutationFn: ({
+      subscriptionId,
+      body,
+    }: {
+      subscriptionId: string;
+      body?: DecideAccessRequestBody;
+    }) => api.identityAttributes.approveSubscriptionRenewal(subscriptionId, body),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: queryKeys.approvals });
+      client.invalidateQueries({ queryKey: queryKeys.subscriptions });
+      client.invalidateQueries({ queryKey: queryKeys.subscriptionCatalog });
+    },
+  });
+}
+
+/**
+ * Dismisses a subscription renewal reminder from the inbox
+ * (`POST /identity/renewals/subscriptions/{id}/dismiss`).
+ */
+export function useDismissSubscriptionRenewal() {
+  const api = useApi();
+  const client = useQueryClient();
+  return useMutation({
+    meta: { busyMessage: "Dismissing subscription renewal…" },
+    mutationFn: (subscriptionId: string) =>
+      api.identityAttributes.dismissSubscriptionRenewal(subscriptionId),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.approvals }),
+  });
+}
+
+/**
  * Fetches all row-filter dimensions (`GET /row-filters/dimensions`).
  *
  * @remarks Key: `queryKeys.rowFilterDimensions`. Uses the default `staleTime` (0).

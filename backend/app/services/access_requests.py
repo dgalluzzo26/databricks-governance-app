@@ -827,6 +827,68 @@ class AccessRequestService:
             {"assignment_id": assignment_id, "attribute_value": current.attribute_value},
         )
 
+    def approve_subscription_renewal(
+        self, subscription_id: str, body: DecideAccessRequestBody, actor: CurrentUser
+    ):
+        """Extend an expiring subscription from the approvals inbox.
+
+        Updates the subscription's ``expires_at``, triggers reconciliation so Databricks
+        grants stay active, and records a ``subscription.renewal_approved`` audit event.
+        """
+        from backend.app.models.subscription import SubscriptionStatus
+
+        sub = self._storage.subscriptions.get_subscription(subscription_id)
+        if sub is None or sub.status != SubscriptionStatus.APPROVED:
+            raise NotFoundError(f"Subscription {subscription_id} was not found")
+        self._require_can_decide(actor, subscription_id, attribute_key=SUBSCRIPTION_REQUEST_KEY)
+        if not self._in_renewal_window(sub.expires_at):
+            raise InvalidRequestError(
+                f"Subscription is not within the {RENEWAL_WINDOW_DAYS}-day renewal window"
+            )
+        current_expires = sub.expires_at
+        if current_expires.tzinfo is None:
+            current_expires = current_expires.replace(tzinfo=UTC)
+        expires = self._require_future(
+            body.expires_at or (current_expires + timedelta(days=90)),
+            field="expires_at",
+        )
+        now = datetime.now(UTC)
+        updated = sub.model_copy(update={"expires_at": expires, "updated_at": now})
+        saved = self._storage.subscriptions.save_subscription(updated)
+        if self._reconcile_subscription is not None:
+            self._reconcile_subscription(saved.subscription_id)
+        self._audit(
+            "subscription.renewal_approved",
+            actor.user_name,
+            {
+                "subscription_id": saved.subscription_id,
+                "subscription_name": saved.name,
+                "expires_at": expires.isoformat(),
+                "note": body.note,
+            },
+        )
+        return saved
+
+    def dismiss_subscription_renewal(self, subscription_id: str, actor: CurrentUser) -> None:
+        """Dismiss a subscription's renewal reminder for its current expiry."""
+        from backend.app.models.subscription import SubscriptionStatus
+
+        sub = self._storage.subscriptions.get_subscription(subscription_id)
+        if sub is None or sub.status != SubscriptionStatus.APPROVED:
+            raise NotFoundError(f"Subscription {subscription_id} was not found")
+        self._require_can_decide(actor, subscription_id, attribute_key=SUBSCRIPTION_REQUEST_KEY)
+        expires = sub.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        self._storage.access_requests.dismiss_renewal(
+            f"subscription:{sub.subscription_id}", expires, actor.user_name, datetime.now(UTC)
+        )
+        self._audit(
+            "subscription.renewal_dismissed",
+            actor.user_name,
+            {"subscription_id": sub.subscription_id, "subscription_name": sub.name},
+        )
+
     def approvals_inbox(self, actor: CurrentUser) -> ApprovalInbox:
         """Collect pending requests and due renewals that the actor may decide.
 
@@ -907,6 +969,45 @@ class AccessRequestService:
                     attribute_value=assignment.attribute_value,
                     principal_name=assignment.principal_name,
                     expires_at=assignment.expires_at,
+                )
+            )
+
+        # Active subscriptions expiring within the 30-day renewal window surface here too.
+        from backend.app.models.subscription import SubscriptionStatus
+
+        for sub in self._storage.subscriptions.list_subscriptions():
+            if sub.status != SubscriptionStatus.APPROVED:
+                continue
+            expires = sub.expires_at
+            if expires.tzinfo is None:
+                expires = expires.replace(tzinfo=UTC)
+            if not (now < expires <= window_end):
+                continue
+            if self._storage.access_requests.is_renewal_dismissed(
+                f"subscription:{sub.subscription_id}", expires
+            ):
+                continue
+            if not self._can_decide_for(
+                actor, sub.subscription_id, attribute_key=SUBSCRIPTION_REQUEST_KEY
+            ):
+                continue
+            routing = self.resolve_attribute_routing(
+                SUBSCRIPTION_REQUEST_KEY, sub.subscription_id, lookups
+            )
+            member_count = len(sub.subjects)
+            member_summary = (
+                f"{member_count} member" if member_count == 1 else f"{member_count} members"
+            )
+            items.append(
+                ApprovalInboxItem(
+                    kind=ApprovalItemKind.SUBSCRIPTION_RENEWAL,
+                    subscription_id=sub.subscription_id,
+                    display_label=sub.display_name,
+                    routed_to=routing["routed_to"],
+                    resolved_category=sub.display_name,
+                    attribute_value=sub.name,
+                    principal_name=f"{member_summary} · created by {sub.created_by}",
+                    expires_at=expires,
                 )
             )
 

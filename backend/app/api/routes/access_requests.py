@@ -19,6 +19,7 @@ from backend.app.models.access_request import (
     UpsertCategoryApproverRequest,
 )
 from backend.app.models.identity_attribute import IdentityAttributeAssignment
+from backend.app.models.subscription import Subscription
 
 router = APIRouter(prefix="/identity", tags=["access-requests"])
 
@@ -196,6 +197,20 @@ def deny_access_request(
         ForbiddenError: If the caller may not decide this request (HTTP 403).
     """
     return container.access_requests.deny_request(request_id, body, user)
+
+
+@router.post("/renewals/subscriptions/{subscription_id}/approve", response_model=Subscription)
+def approve_subscription_renewal(
+    subscription_id: str, body: DecideAccessRequestBody, user: User, container: Container
+) -> Subscription:
+    """Approve renewal of an expiring subscription within the 30-day renewal window."""
+    return container.access_requests.approve_subscription_renewal(subscription_id, body, user)
+
+
+@router.post("/renewals/subscriptions/{subscription_id}/dismiss", status_code=204)
+def dismiss_subscription_renewal(subscription_id: str, user: User, container: Container) -> None:
+    """Dismiss a subscription renewal reminder from the inbox for its current expiry."""
+    container.access_requests.dismiss_subscription_renewal(subscription_id, user)
 
 
 @router.post("/renewals/{assignment_id}/approve", response_model=IdentityAttributeAssignment)

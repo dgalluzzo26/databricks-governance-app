@@ -2137,6 +2137,12 @@ export function fakeServices(
         assignmentId,
       }),
       dismissRenewal: async () => undefined,
+      approveSubscriptionRenewal: async (subscriptionId: string) => ({
+        subscriptionId,
+        name: "sub",
+        displayName: "Sub",
+      }),
+      dismissSubscriptionRenewal: async () => undefined,
     },
     maskRules: {
       list: () =>

@@ -453,7 +453,7 @@ export interface AssignmentListParams {
 /** Lifecycle state of an access request. */
 export type AccessRequestStatus = "PENDING" | "APPROVED" | "DENIED" | "CANCELLED";
 /** Approval inbox entry kind: a new access request, or an expiring assignment due for renewal. */
-export type ApprovalItemKind = "REQUEST" | "RENEWAL";
+export type ApprovalItemKind = "REQUEST" | "RENEWAL" | "SUBSCRIPTION_RENEWAL";
 /** Who reviews a request: the approvers of its sensitivity category, or app admins as the fallback. */
 export type RequestRouteKind = "category_approvers" | "app_admins";
 
@@ -601,6 +601,9 @@ export interface ApprovalInboxItem {
   kind: ApprovalItemKind;
   request: AccessRequest | null;
   assignment: IdentityAttributeAssignment | null;
+  subscriptionId?: string | null;
+  displayLabel?: string | null;
+  routedTo?: RequestRouteKind | null;
   resolvedCategory: string | null;
   attributeValue: string;
   /** Requester (for requests) or assignment holder (for renewals). */

@@ -854,6 +854,30 @@ export class IdentityAttributesApi {
   dismissRenewal(assignmentId: string): Promise<void> {
     return this.http.post<void>(`/identity/renewals/${encodeURIComponent(assignmentId)}/dismiss`);
   }
+
+  /**
+   * `POST /identity/renewals/subscriptions/{subscriptionId}/approve` — extend an expiring
+   * subscription from the approvals inbox.
+   */
+  approveSubscriptionRenewal(
+    subscriptionId: string,
+    body: DecideAccessRequestBody = {},
+  ): Promise<Subscription> {
+    return this.http.post<Subscription>(
+      `/identity/renewals/subscriptions/${encodeURIComponent(subscriptionId)}/approve`,
+      body,
+    );
+  }
+
+  /**
+   * `POST /identity/renewals/subscriptions/{subscriptionId}/dismiss` — hide a subscription
+   * renewal reminder from the inbox for its current expiry.
+   */
+  dismissSubscriptionRenewal(subscriptionId: string): Promise<void> {
+    return this.http.post<void>(
+      `/identity/renewals/subscriptions/${encodeURIComponent(subscriptionId)}/dismiss`,
+    );
+  }
 }
 
 /** Row-filter dimensions, the row-filter policy pack, and column attachments (routes under `/row-filters`). */

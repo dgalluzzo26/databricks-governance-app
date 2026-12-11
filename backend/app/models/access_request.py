@@ -40,11 +40,13 @@ class ApprovalItemKind(StrEnum):
 
     Attributes:
         REQUEST: A pending access request.
-        RENEWAL: An active sensitivity assignment expiring within ``RENEWAL_WINDOW_DAYS``.
+        RENEWAL: An active attribute assignment expiring within ``RENEWAL_WINDOW_DAYS``.
+        SUBSCRIPTION_RENEWAL: An active subscription expiring within ``RENEWAL_WINDOW_DAYS``.
     """
 
     REQUEST = "REQUEST"
     RENEWAL = "RENEWAL"
+    SUBSCRIPTION_RENEWAL = "SUBSCRIPTION_RENEWAL"
 
 
 class CategoryApprover(ApiModel):
@@ -328,6 +330,9 @@ class ApprovalInboxItem(ApiModel):
     kind: ApprovalItemKind
     request: AccessRequest | None = None
     assignment: IdentityAttributeAssignment | None = None
+    subscription_id: str | None = None
+    display_label: str | None = None
+    routed_to: AccessRequestRouteKind | None = None
     resolved_category: str | None = None
     attribute_value: str
     principal_name: str
