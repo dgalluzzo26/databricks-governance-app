@@ -364,11 +364,18 @@ def test_picked_volume_uses_parent_review_tag() -> None:
 # ---------------------------------------------------------------- reconcile
 
 
-def _service(engine: SubscriptionEngine, storage: InMemoryStorageProvider, identity: _Identity, **app: Any):
+def _service(
+    engine: SubscriptionEngine,
+    storage: InMemoryStorageProvider,
+    identity: _Identity,
+    *,
+    access_service: Any = None,
+    **app: Any,
+):
     app_settings = AppSettingsService(storage, None)
     if app:
         app_settings.save_settings(AppSettings(**app), ADMIN)
-    access = SimpleNamespace(
+    access = access_service or SimpleNamespace(
         grantable_attributes=lambda actor: SimpleNamespace(
             attributes=[SimpleNamespace(key="sensitivity", categories=["people.ia"])]
         ),
@@ -665,8 +672,8 @@ def test_subscription_approvers_catalog_and_join_approval() -> None:
 
     engine, storage, _sql, _da, identity, _ = _engine()
     access_requests = AccessRequestService(storage, identity)
-    service = _service(engine, storage, identity)
-    service._requests = access_requests
+    # Wire the real access-request service so request_join exercises its routing code.
+    service = _service(engine, storage, identity, access_service=access_requests)
     reconciled: list[str] = []
     access_requests._reconcile_subscription = lambda sub_id: reconciled.append(sub_id)  # noqa: SLF001
 

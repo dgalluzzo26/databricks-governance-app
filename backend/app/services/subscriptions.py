@@ -265,7 +265,7 @@ class SubscriptionService:
             sub,
             {"request_id": saved.request_id},
         )
-        return self._requests._with_routing(saved)  # noqa: SLF001
+        return self._access_requests._with_routing(saved)  # noqa: SLF001
 
     def get(self, subscription_id: str, actor: CurrentUser) -> Subscription:
         """One subscription the caller may see."""
