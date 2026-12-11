@@ -985,6 +985,8 @@ export interface AppSettings {
   subscriptionsRequireAdminApproval: boolean;
   /** Longest allowed subscription window, in days. */
   subscriptionMaxDays: number;
+  /** Schema names (case-insensitive) hidden from Access Explorer's tree browser and search. */
+  hiddenSchemas?: string[];
 }
 
 /** Settings plus constants the UI needs (`GET /data-access/settings`). */

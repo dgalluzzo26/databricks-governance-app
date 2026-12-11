@@ -220,6 +220,7 @@ class ServiceContainer:
                 metadata_cache,
                 workspace,
                 subscriptions=storage.subscriptions,
+                app_settings=app_settings,
             ),
             attribute_explorer=attribute_explorer,
             my_access=my_access,

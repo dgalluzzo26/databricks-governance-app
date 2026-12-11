@@ -159,6 +159,7 @@ class AccessExplorerService:
         metadata_cache: TtlCache | None = None,
         workspace: WorkspaceClientFactory | None = None,
         subscriptions: Any = None,
+        app_settings: Any = None,
     ) -> None:
         self._config = config
         self._sql = sql
@@ -170,6 +171,13 @@ class AccessExplorerService:
         self._access_requests = access_requests
         self._data_access = data_access
         self._subscriptions = subscriptions
+        self._app_settings = app_settings
+
+    def _hidden_schemas(self) -> set[str]:
+        """Lower-cased schema names configured to stay hidden in Access Explorer."""
+        if self._app_settings is None:
+            return set()
+        return {s.strip().lower() for s in self._app_settings.get_settings().hidden_schemas if s.strip()}
 
     def search_tables(self, query: str, *, limit: int = 40) -> TableSearchResult:
         """Find tables whose ``catalog.schema.table`` name contains a substring.
@@ -196,14 +204,21 @@ class AccessExplorerService:
             return TableSearchResult(tables=[], total=0)
         # instr() is a literal substring match, so _ and % in names are not wildcards.
         needle = string_literal(q.lower())
+        hidden = self._hidden_schemas()
+        hidden_sql = (
+            f"AND lower(table_schema) NOT IN ({', '.join(string_literal(s) for s in sorted(hidden))})"
+            if hidden
+            else ""
+        )
         rows = self._cached(
-            ("table-search", q.lower(), limit, catalog_filter),
+            ("table-search", q.lower(), limit, catalog_filter, hidden_sql),
             lambda: self._sql.query(
                 f"""
                 SELECT table_catalog, table_schema, table_name
                 FROM system.information_schema.tables
                 WHERE instr(lower(concat_ws('.', table_catalog, table_schema, table_name)), {needle}) > 0
                   {catalog_filter}
+                  {hidden_sql}
                 ORDER BY table_catalog, table_schema, table_name
                 LIMIT {limit}
                 """
@@ -246,14 +261,21 @@ class AccessExplorerService:
         """
         name = _require_identifier(catalog, "catalog")
         self._require_enrolled_catalog(name)
+        hidden = self._hidden_schemas()
+        hidden_sql = (
+            f"AND lower(schema_name) NOT IN ({', '.join(string_literal(s) for s in sorted(hidden))})"
+            if hidden
+            else ""
+        )
         rows = self._cached(
-            ("tree-schemas", name.lower()),
+            ("tree-schemas", name.lower(), hidden_sql),
             lambda: self._sql.query(
                 f"""
                 SELECT schema_name
                 FROM system.information_schema.schemata
                 WHERE catalog_name = {string_literal(name)}
                   AND schema_name <> 'information_schema'
+                  {hidden_sql}
                 ORDER BY schema_name
                 LIMIT {_TREE_LIMIT + 1}
                 """

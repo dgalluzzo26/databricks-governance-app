@@ -44,11 +44,25 @@ function AppSettingsCard(props: {
 }) {
   const [form, setForm] = useState(props.initial);
   const [maxDaysText, setMaxDaysText] = useState(String(props.initial.subscriptionMaxDays));
+  const [hiddenSchemasText, setHiddenSchemasText] = useState(
+    (props.initial.hiddenSchemas ?? []).join(", "),
+  );
   useEffect(() => {
     setForm(props.initial);
     setMaxDaysText(String(props.initial.subscriptionMaxDays));
+    setHiddenSchemasText((props.initial.hiddenSchemas ?? []).join(", "));
   }, [props.initial]);
   const maxDaysValid = form.subscriptionMaxDays >= 1 && form.subscriptionMaxDays <= 3650;
+
+  const parseHiddenSchemas = (raw: string): string[] =>
+    Array.from(
+      new Set(
+        raw
+          .split(",")
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
 
   const dirty = JSON.stringify(form) !== JSON.stringify(props.initial);
   return (
@@ -77,6 +91,28 @@ function AppSettingsCard(props: {
           short time (about 1 to 5 minutes) to stay fast. Disable for a demo so tag and policy changes
           made outside the app show up on the next request. Other app instances pick up the change
           within a few seconds.
+        </p>
+      </Card>
+      <Card title="Access Explorer">
+        <label className={styles.field}>
+          <span className={styles.label}>Hidden schemas (comma-separated)</span>
+          <input
+            type="text"
+            className={styles.select}
+            value={hiddenSchemasText}
+            placeholder="e.g. ssz, staging"
+            onChange={(e) => {
+              const raw = e.target.value;
+              setHiddenSchemasText(raw);
+              setForm({ ...form, hiddenSchemas: parseHiddenSchemas(raw) });
+            }}
+            aria-label="Hidden schemas (comma-separated)"
+          />
+        </label>
+        <p className={styles.muted}>
+          Schema names listed here (case-insensitive, comma-separated) are excluded from Access
+          Explorer&apos;s catalog tree and table search — useful for staging layers like{" "}
+          <code>ssz</code> that end users should not browse or request directly.
         </p>
       </Card>
       <Card title="Subscriptions">
