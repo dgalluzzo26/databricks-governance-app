@@ -426,42 +426,56 @@ function AccessStep({
         },
       ],
     });
-  const [showTreeBrowser, setShowTreeBrowser] = useState(false);
-  const [treeSelected, setTreeSelected] = useState<TreeSelection[]>([]);
+  const [editingTree, setEditingTree] = useState(false);
   const [treePreset, setTreePreset] = useState<PrivilegePreset>("READ");
 
-  const addTreeSelections = () => {
-    if (treeSelected.length === 0) return;
-    const existing = new Set(
-      draft.resources
-        .filter((r) => r.selector === "OBJECT" && r.securableKind && r.fullName)
-        .map((r) => `${r.securableKind}:${r.fullName}`),
+  const isTreeResource = (r: SubscriptionResource) =>
+    r.selector === "OBJECT" &&
+    Boolean(r.fullName?.trim()) &&
+    Boolean(r.securableKind && TREE_KINDS.includes(r.securableKind));
+
+  const treeResources = draft.resources
+    .map((r, index) => ({ resource: r, index }))
+    .filter(({ resource }) => isTreeResource(resource));
+
+  const otherResources = draft.resources
+    .map((r, index) => ({ resource: r, index }))
+    .filter(({ resource }) => !isTreeResource(resource));
+
+  const currentTreeSelections: TreeSelection[] = treeResources.map(({ resource }) => ({
+    kind: resource.securableKind as "CATALOG" | "SCHEMA" | "TABLE",
+    fullName: resource.fullName!,
+  }));
+
+  const syncTreeSelections = (nextSelections: TreeSelection[]) => {
+    const existingByKey = new Map(
+      treeResources.map(({ resource }) => [`${resource.securableKind}:${resource.fullName}`, resource]),
     );
-    const additions: SubscriptionResource[] = treeSelected
-      .filter((item) => !existing.has(`${item.kind}:${item.fullName}`))
-      .map((item) => ({
+    const updatedTreeResources: SubscriptionResource[] = nextSelections.map((sel) => {
+      const prev = existingByKey.get(`${sel.kind}:${sel.fullName}`);
+      if (prev) return prev;
+      return {
         selector: "OBJECT",
-        securableKind: item.kind,
-        fullName: item.fullName,
+        securableKind: sel.kind,
+        fullName: sel.fullName,
         conditions: [],
         levels: [],
         preset: treePreset,
         privileges: [],
-      }));
-    if (additions.length > 0) {
-      onChange({ resources: [...draft.resources, ...additions] });
-    }
-    setTreeSelected([]);
-    setShowTreeBrowser(false);
+      };
+    });
+    const nonTree = draft.resources.filter((r) => !isTreeResource(r));
+    onChange({ resources: [...updatedTreeResources, ...nonTree] });
   };
 
   const addObject = () =>
     onChange({
       resources: [
         ...draft.resources,
-        { selector: "OBJECT", securableKind: "SCHEMA", fullName: "", conditions: [], levels: [], preset: "READ", privileges: [] },
+        { selector: "OBJECT", securableKind: "VOLUME", fullName: "", conditions: [], levels: [], preset: "READ", privileges: [] },
       ],
     });
+
   return (
     <>
       {!options.isAdmin && options.allowedPaths.length > 0 && (
@@ -470,56 +484,111 @@ function AccessStep({
           {options.accessTagKey} condition inside those paths.
         </Alert>
       )}
-      {draft.resources.map((resource, index) => (
+      {(treeResources.length > 0 || editingTree) && (
+        <section className={styles.resourceCard} aria-label="Catalogs, schemas, and tables">
+          <div className={styles.resourceHeader}>
+            <strong>
+              Catalogs, schemas &amp; tables
+              {treeResources.length > 0 ? ` (${treeResources.length})` : ""}
+            </strong>
+            <div className={styles.actions}>
+              {editingTree ? (
+                <button
+                  type="button"
+                  className={`${shared.button} ${shared.buttonPrimary}`}
+                  onClick={() => setEditingTree(false)}
+                >
+                  Done
+                </button>
+              ) : (
+                <>
+                  <button type="button" className={shared.button} onClick={() => setEditingTree(true)}>
+                    Edit selection
+                  </button>
+                  <button
+                    type="button"
+                    className={`${shared.button} ${shared.buttonDanger}`}
+                    onClick={() => onChange({ resources: draft.resources.filter((r) => !isTreeResource(r)) })}
+                  >
+                    Remove all
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {editingTree ? (
+            <>
+              <CatalogTreePicker
+                mode="multi"
+                selected={currentTreeSelections}
+                onChange={syncTreeSelections}
+              />
+              <div className={styles.treeFooter}>
+                <label className={shared.field}>
+                  <span className={shared.label}>Default permissions for new selections</span>
+                  <select
+                    className={shared.select}
+                    value={treePreset}
+                    onChange={(e) => setTreePreset(e.target.value as PrivilegePreset)}
+                  >
+                    <option value="READ">{PRESET_LABELS.READ.label}</option>
+                    <option value="BUILD">{PRESET_LABELS.BUILD.label}</option>
+                    {options.isAdmin && <option value="ADMIN">{PRESET_LABELS.ADMIN.label}</option>}
+                  </select>
+                </label>
+                <span className={shared.muted}>
+                  {treeResources.length} selected
+                </span>
+              </div>
+            </>
+          ) : (
+            <ul className={styles.selectedList} aria-label="Selected catalogs, schemas, and tables">
+              {treeResources.map(({ resource, index }) => (
+                <li key={`${resource.securableKind}:${resource.fullName}`} className={styles.selectedItem}>
+                  <div className={styles.selectedItemInfo}>
+                    <span className={styles.treeKind}>{resource.securableKind}</span>
+                    <span className={styles.treeName}>{resource.fullName}</span>
+                  </div>
+                  <div className={styles.selectedItemControls}>
+                    <select
+                      className={styles.compactSelect}
+                      aria-label={`Permissions for ${resource.fullName}`}
+                      value={resource.preset}
+                      onChange={(e) =>
+                        setResource(index, { ...resource, preset: e.target.value as PrivilegePreset, privileges: [] })
+                      }
+                    >
+                      <option value="READ">{PRESET_LABELS.READ.label}</option>
+                      <option value="BUILD">{PRESET_LABELS.BUILD.label}</option>
+                      {options.isAdmin && <option value="ADMIN">{PRESET_LABELS.ADMIN.label}</option>}
+                      {resource.preset === "CUSTOM" && <option value="CUSTOM">{PRESET_LABELS.CUSTOM.label}</option>}
+                    </select>
+                    <button
+                      type="button"
+                      className={shared.button}
+                      aria-label={`Remove ${resource.fullName}`}
+                      onClick={() => onChange({ resources: draft.resources.filter((_, i) => i !== index) })}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+      {otherResources.map(({ resource, index }, displayIdx) => (
         <ResourceEditor
           key={index}
-          index={index}
+          index={displayIdx}
           resource={resource}
           options={options}
           onChange={(r) => setResource(index, r)}
           onRemove={() => onChange({ resources: draft.resources.filter((_, i) => i !== index) })}
         />
       ))}
-      {showTreeBrowser && (
-        <section className={styles.resourceCard} aria-label="Browse catalogs, schemas, and tables">
-          <div className={styles.resourceHeader}>
-            <strong>Browse catalogs, schemas &amp; tables</strong>
-            <button
-              type="button"
-              className={shared.button}
-              onClick={() => {
-                setTreeSelected([]);
-                setShowTreeBrowser(false);
-              }}
-            >
-              Close
-            </button>
-          </div>
-          <CatalogTreePicker mode="multi" selected={treeSelected} onChange={setTreeSelected} />
-          <div className={styles.treeFooter}>
-            <label className={shared.field}>
-              <span className={shared.label}>Permissions for selected</span>
-              <select
-                className={shared.select}
-                value={treePreset}
-                onChange={(e) => setTreePreset(e.target.value as PrivilegePreset)}
-              >
-                <option value="READ">{PRESET_LABELS.READ.label}</option>
-                <option value="BUILD">{PRESET_LABELS.BUILD.label}</option>
-                {options.isAdmin && <option value="ADMIN">{PRESET_LABELS.ADMIN.label}</option>}
-              </select>
-            </label>
-            <button
-              type="button"
-              className={`${shared.button} ${shared.buttonPrimary}`}
-              disabled={treeSelected.length === 0}
-              onClick={addTreeSelections}
-            >
-              Add {treeSelected.length} selected
-            </button>
-          </div>
-        </section>
-      )}
       <Card title={draft.resources.length ? "Add more access" : "What should they reach?"}>
         <div className={styles.choiceGrid}>
           <button type="button" className={styles.choice} onClick={addTagMatch}>
@@ -528,16 +597,16 @@ function AccessStep({
               Every catalog, schema, table or volume whose tags match. New matches are picked up on each sync.
             </span>
           </button>
-          <button type="button" className={styles.choice} onClick={() => setShowTreeBrowser(true)}>
+          <button type="button" className={styles.choice} onClick={() => setEditingTree(true)}>
             <span className={styles.choiceTitle}>Browse catalogs, schemas &amp; tables</span>
             <span className={styles.choiceHint}>
-              Expand a tree and check one or more catalogs, schemas, or individual tables at once.
+              Expand a tree and check one or more catalogs, schemas, or individual tables in one compact list.
             </span>
           </button>
           <button type="button" className={styles.choice} onClick={addObject}>
             <span className={styles.choiceTitle}>Pick an object</span>
             <span className={styles.choiceHint}>
-              One catalog, schema, table, volume, function or model
+              One volume, function or model
               {options.isAdmin ? "; or an external location, folder, dashboard, Genie space, app or SQL warehouse" : ""}.
             </span>
           </button>

@@ -179,7 +179,12 @@ describe("Subscriptions", () => {
     await user.click(await within(tree).findByRole("button", { name: "Expand schema dga_people.survivors" }));
     await user.click(await within(tree).findByRole("checkbox", { name: /Table\s*records/i }));
     await user.click(within(tree).getByRole("checkbox", { name: /Catalog\s*dga_finance/i }));
-    await user.click(screen.getByRole("button", { name: "Add 2 selected" }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    const summaryList = screen.getByRole("list", { name: "Selected catalogs, schemas, and tables" });
+    expect(within(summaryList).getByText("dga_people.survivors.records")).toBeInTheDocument();
+    expect(within(summaryList).getByText("dga_finance")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit selection" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Next: Attributes" }));
     await user.click(screen.getByRole("button", { name: "Next: Review" }));
