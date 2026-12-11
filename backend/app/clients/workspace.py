@@ -78,7 +78,9 @@ class WorkspaceClientFactory:
             Client authenticated with the user's token against the app's workspace host.
         """
         # auth_type="pat" stops the SDK from also picking up the SP's OAuth env vars.
-        return WorkspaceClient(host=self.host, token=access_token, auth_type="pat")
+        return WorkspaceClient(
+            host=self.host, token=access_token, auth_type="pat", retry_timeout_seconds=30
+        )
 
     @property
     def host(self) -> str:
@@ -123,8 +125,8 @@ class WorkspaceClientFactory:
     def _build_app(self) -> WorkspaceClient:
         """Build the app client from the CLI profile, if set, else default SDK auth."""
         if self._config.databricks_profile:
-            return WorkspaceClient(profile=self._config.databricks_profile)
-        return WorkspaceClient()
+            return WorkspaceClient(profile=self._config.databricks_profile, retry_timeout_seconds=30)
+        return WorkspaceClient(retry_timeout_seconds=30)
 
     def _build_admin(self) -> WorkspaceClient:
         """Build the Account Admin SP client, falling back to the app client with a warning.
@@ -144,4 +146,6 @@ class WorkspaceClientFactory:
         host = (self._config.databricks_host or os.environ.get("DATABRICKS_HOST") or "").strip()
         host = host or self.app().config.host
         logger.info("Using Account Admin service principal for Unity Catalog access")
-        return WorkspaceClient(host=host, client_id=client_id, client_secret=client_secret)
+        return WorkspaceClient(
+            host=host, client_id=client_id, client_secret=client_secret, retry_timeout_seconds=30
+        )

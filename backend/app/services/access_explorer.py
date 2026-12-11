@@ -1099,29 +1099,13 @@ class AccessExplorerService:
                 tag_match = (column_name, dim)
                 break
         if tag_match is None:
-            # Fall back to the pack attachment index.
-            full = f"{catalog}.{schema}.{table}".lower()
-            try:
-                attachments = self._row_filters.list_attachments().attachments
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Could not load row filter attachments: %s", exc)
-                return RowFilterInsight(
-                    attached=False,
-                    policy_name=policy_name,
-                    function_name=function_name,
-                    notes=f"Could not inspect row_filter tags: {exc}",
-                )
-            match = next((a for a in attachments if a.table_full_name.lower() == full), None)
-            if match is None:
-                return RowFilterInsight(
-                    attached=False,
-                    policy_name=policy_name,
-                    function_name=function_name,
-                    notes="No row_filter tag on this table.",
-                )
-            col, dim = match.column_name, match.dimension
-        else:
-            col, dim = tag_match
+            return RowFilterInsight(
+                attached=False,
+                policy_name=policy_name,
+                function_name=function_name,
+                notes="No row_filter tag on this table.",
+            )
+        col, dim = tag_match
 
         values = sorted(held.get(dim.lower(), set()), key=str.lower)
         has_star = any(v == "*" for v in values)
