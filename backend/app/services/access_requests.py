@@ -128,6 +128,26 @@ class _RoutingLookups:
         """Return the data-access attribute definition, or None."""
         return self._get(("data-access-definition",), self._identity.find_data_access_definition)
 
+    def data_access_key(self) -> str | None:
+        """Return the lower-cased data-access definition key without triggering tag enrichment."""
+        def _load() -> str | None:
+            from backend.app.models.identity_attribute import is_data_access_definition
+
+            needles = self._identity.access_tag_keys()
+            for item in self._storage.identity_attributes.list_definitions():
+                if is_data_access_definition(item.key, item.governed_tag_keys, needles):
+                    return item.key.lower()
+            return None
+
+        return self._get(("data-access-key",), _load)
+
+    def definition(self, key: str) -> Any:
+        """Return raw AttributeDefinition for ``key`` from storage (memoized per call)."""
+        return self._get(
+            ("definition", key.lower()),
+            lambda: self._storage.identity_attributes.get_definition(key),
+        )
+
     def configured_categories(self) -> Any:
         """Return every access path that has at least one approver."""
         return self._get(
@@ -508,7 +528,7 @@ class AccessRequestService:
                 "display_label": label,
             }
         lookups = lookups or _RoutingLookups(self._storage, self._identity)
-        route_path = self._routing_path(attribute_key, attribute_value)
+        route_path = self._routing_path(attribute_key, attribute_value, lookups)
         configured = lookups.configured_categories()
         category = resolve_category(route_path, configured) if route_path else None
         approvers: list[AccessRequestApprover] = []
@@ -532,19 +552,24 @@ class AccessRequestService:
             "approvers": approvers,
         }
 
-    def _routing_path(self, attribute_key: str, attribute_value: str) -> str:
+    def _routing_path(
+        self, attribute_key: str, attribute_value: str, lookups: _RoutingLookups | None = None
+    ) -> str:
         """Access path used to look up approvers for this request.
 
         Row-filter dimensions route on ``scope_path``; everything else uses the requested value.
         """
         key = (attribute_key or SENSITIVITY_ATTRIBUTE_KEY).strip()
-        data_access = self._identity.find_data_access_definition()
-        data_access_key = data_access.key.lower() if data_access is not None else None
-        if key.lower() == SENSITIVITY_ATTRIBUTE_KEY or (
-            data_access_key is not None and key.lower() == data_access_key
-        ):
+        key_l = key.lower()
+        if key_l == SENSITIVITY_ATTRIBUTE_KEY:
             return attribute_value
-        definition = self._storage.identity_attributes.get_definition(key)
+        if lookups is not None:
+            data_access_key = lookups.data_access_key()
+            if data_access_key is not None and key_l == data_access_key:
+                return attribute_value
+            definition = lookups.definition(key)
+        else:
+            definition = self._storage.identity_attributes.get_definition(key)
         if definition is not None and definition.scope_path:
             return definition.scope_path
         return attribute_value

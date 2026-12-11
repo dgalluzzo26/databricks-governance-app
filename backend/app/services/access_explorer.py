@@ -375,10 +375,20 @@ class AccessExplorerService:
         tags_by_col: dict[str, dict[str, str]] = {}
         if is_view:
             # Views carry no column tags; each column inherits from its lineage sources.
-            view_sources, lineage_error = self._view_column_sources(catalog, schema, table)
-            for source_table in sorted({s.table_full_name for group in view_sources.values() for s in group}):
-                src_catalog, src_schema, src_table = source_table.split(".")
-                source_tags[source_table] = self._column_tags_for_table(src_catalog, src_schema, src_table)
+            def _load_view_lineage() -> tuple[
+                dict[str, list[_ColumnSource]], str | None, dict[str, dict[str, dict[str, str]]]
+            ]:
+                vs, lerr = self._view_column_sources(catalog, schema, table)
+                stags: dict[str, dict[str, dict[str, str]]] = {}
+                for source_table in sorted({s.table_full_name for group in vs.values() for s in group}):
+                    src_catalog, src_schema, src_table = source_table.split(".")
+                    stags[source_table] = self._column_tags_for_table(src_catalog, src_schema, src_table)
+                return vs, lerr, stags
+
+            view_sources, lineage_error, source_tags = self._cached(
+                ("view-lineage", f"{catalog}.{schema}.{table}".lower(), access_keys),
+                _load_view_lineage,
+            )
         else:
             tags_by_col = table_column_tags
 

@@ -997,8 +997,21 @@ class IdentityAttributeService:
 
         Starts with all root values from ``access_keys[0]`` and adds every contiguous
         dotted combination actually tagged on Unity Catalog schemas/tables so invalid
-        cross-products (like ``people.grants``) are never suggested.
+        cross-products (like ``people.grants``) are never suggested. Cached for 60s so
+        per-table Access Explorer / routing lookups never re-query ``information_schema``.
         """
+        import time
+
+        cache_key = tuple(k.lower() for k in access_keys)
+        now = time.monotonic()
+        cache = getattr(self, "_composed_paths_cache", None)
+        if cache is None:
+            cache = {}
+            self._composed_paths_cache = cache
+        cached = cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < 60.0:
+            return list(cached[1])
+
         values: list[str] = []
         seen: set[str] = set()
         for root_val in self._governed_tags.get_tag(access_keys[0]).values:
@@ -1007,7 +1020,8 @@ class IdentityAttributeService:
                 values.append(root_val)
 
         if len(access_keys) < 2 or self._sql is None:
-            return values
+            cache[cache_key] = (now, values)
+            return list(values)
 
         from backend.app.clients.sql import string_literal
 
@@ -1053,7 +1067,8 @@ class IdentityAttributeService:
                     seen.add(path.lower())
                     discovered.append(path)
         values.extend(sorted(discovered, key=str.lower))
-        return values
+        cache[cache_key] = (now, values)
+        return list(values)
 
     def _allowed_values_for_tags(self, tag_keys: list[str]) -> list[str]:
         """Resolve assignment vocabulary from governed tags.
