@@ -1279,6 +1279,11 @@ def main() -> None:
                     f"'source_system' = '{src_sys}', 'dataset' = '{ds}', "
                     f"'information_type' = '{info_type}', 'data_element' = '{data_el}')",
                 )
+                _exec(
+                    w,
+                    wh,
+                    f"ALTER TABLE {full} ALTER COLUMN `{col_name}` UNSET TAGS ('sensitivity')",
+                )
 
     bf_done = 0
     bf_errors: list[tuple[str, Exception]] = []
