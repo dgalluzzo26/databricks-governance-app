@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed FEMA Program-Based Unity Catalogs, Schemas, Dummy Tables, and Governed Tags.
 
-Creates 16 FEMA program catalogs (9 mission/public programs + 7 internal enterprise &
+Creates 16 FEMA program catalogs (named prog_<program>) (9 mission/public programs + 7 internal enterprise &
 mission-support / shared reference catalogs), their suggested schemas, and realistic
 dummy tables with the same governed tag taxonomy used by the Data Governance App:
   - Catalog gate:  data_access_controlled = 'true'
@@ -64,7 +64,7 @@ class ProgramCatalogSpec:
 PROGRAMS: list[ProgramCatalogSpec] = [
     # ---- Mission & Public Programs (9) ----
     ProgramCatalogSpec(
-        catalog="individual_assistance",
+        catalog="prog_individual_assistance",
         comment="ORR Recovery Directorate — Individual Assistance survivor registrations, inspections, payments, and mass care.",
         domain="finance",
         business_unit="ia",
@@ -80,7 +80,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="public_assistance",
+        catalog="prog_public_assistance",
         comment="ORR Recovery Directorate — Public Assistance applicants, project worksheets, obligations, and damage assessments.",
         domain="finance",
         business_unit="pa",
@@ -94,7 +94,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="response_operations",
+        catalog="prog_response_operations",
         comment="ORR Response & Field Operations — Disaster declarations, operations centers, mission assignments, and situational awareness.",
         domain="incidents",
         business_unit="orr",
@@ -111,7 +111,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="logistics",
+        catalog="prog_logistics",
         comment="ORR Logistics Management Directorate — Property accountability (LIMS), supply chain (LSCMS), commodities, and housing units.",
         domain="assets",
         business_unit="logistics",
@@ -125,7 +125,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="hazard_mitigation",
+        catalog="prog_hazard_mitigation",
         comment="Resilience FIMA — Hazard mitigation grants, NFIP policies and claims, flood mapping, and risk analytics.",
         domain="threats_and_hazards",
         business_unit="fima",
@@ -141,7 +141,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="grants_management",
+        catalog="prog_grants_management",
         comment="Resilience Grant Programs Directorate — Non-disaster preparedness grants, fire grants, and FEMA GO reviews.",
         domain="finance",
         business_unit="gpd",
@@ -155,7 +155,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="national_preparedness",
+        catalog="prog_national_preparedness",
         comment="Resilience National Preparedness & Continuity Programs — Preparedness planning, training, exercises, and continuity.",
         domain="training_and_exercises",
         business_unit="nted",
@@ -171,7 +171,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="environmental_historic_preservation",
+        catalog="prog_environmental_historic_preservation",
         comment="Resilience OEHP — Environmental and historic preservation compliance reviews (ARTEMIS).",
         domain="authorities",
         business_unit="ehp",
@@ -184,7 +184,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="fire_administration",
+        catalog="prog_fire_administration",
         comment="U.S. Fire Administration (USFA) — National fire incident reporting (NFIRS/NERIS), fire departments, and analytics.",
         domain="incidents",
         business_unit="usfa",
@@ -198,7 +198,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
     ),
     # ---- Internal Enterprise & Mission Support (7) ----
     ProgramCatalogSpec(
-        catalog="finance",
+        catalog="prog_finance",
         comment="Office of the Chief Financial Officer (OCFO) — Budget, Disaster Relief Fund, ledger, and payroll (IFMIS).",
         domain="finance",
         business_unit="ocfo",
@@ -212,7 +212,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="human_capital",
+        catalog="prog_human_capital",
         comment="Mission Support OCHCO — Employees, reservists, job applicants, workforce readiness, and deployments (DTS).",
         domain="people",
         business_unit="ochco",
@@ -226,7 +226,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="procurement_and_acquisitions",
+        catalog="prog_procurement_and_acquisitions",
         comment="Mission Support OCPO — Contracts, vendors, purchase orders, and contractor performance.",
         domain="finance",
         business_unit="ocpo",
@@ -239,7 +239,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="information_technology",
+        catalog="prog_information_technology",
         comment="Mission Support OCIO — Enterprise applications, data platform telemetry, identity/access, and audit logs.",
         domain="information_technology",
         business_unit="cio",
@@ -253,7 +253,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="administrative_and_facilities",
+        catalog="prog_administrative_and_facilities",
         comment="Mission Support OCAO & OCSO — Real property, FEMA offices, records management, physical security, and policy.",
         domain="assets",
         business_unit="ocao",
@@ -267,7 +267,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="external_affairs",
+        catalog="prog_external_affairs",
         comment="Office of the Administrator — External Affairs, contact center, field outreach, data sharing, and performance.",
         domain="communications",
         business_unit="external",
@@ -280,7 +280,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         ],
     ),
     ProgramCatalogSpec(
-        catalog="reference_data",
+        catalog="prog_reference_data",
         comment="Enterprise Shared Reference & Geospatial — Census demographics, jurisdictions, GIS boundaries, and hazard codes.",
         domain="organizations",
         business_unit="external",
@@ -299,8 +299,8 @@ PROGRAMS: list[ProgramCatalogSpec] = [
 # Custom rich tables for marquee schemas across programs; remaining schemas get a
 # standardized realistic table so every schema in all 16 catalogs has governed sample data.
 RICH_TABLES: dict[tuple[str, str], TableSpec] = {
-    ("individual_assistance", "survivor_registrations"): TableSpec(
-        catalog="individual_assistance",
+    ("prog_individual_assistance", "survivor_registrations"): TableSpec(
+        catalog="prog_individual_assistance",
         schema="survivor_registrations",
         table="registrations",
         domain="people",
@@ -325,8 +325,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("IA-REG-1004", "DR-4810", "CA", "David Kim", "d.kim@example.org", "415-555-0177", "444-33-2211", "INELIGIBLE"),
         ],
     ),
-    ("individual_assistance", "ia_payments"): TableSpec(
-        catalog="individual_assistance",
+    ("prog_individual_assistance", "ia_payments"): TableSpec(
+        catalog="prog_individual_assistance",
         schema="ia_payments",
         table="disbursements",
         domain="finance",
@@ -348,8 +348,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("PMT-9003", "DR-4798", "TX", "Priya Patel", "663900112455", 5800.00),
         ],
     ),
-    ("response_operations", "declarations"): TableSpec(
-        catalog="response_operations",
+    ("prog_response_operations", "declarations"): TableSpec(
+        catalog="prog_response_operations",
         schema="declarations",
         table="disaster_declarations",
         domain="incidents",
@@ -371,8 +371,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("DR-4810", "CA", "Wildfire", "PACIFIC PALISADES FIRE", 2025),
         ],
     ),
-    ("logistics", "property_accountability"): TableSpec(
-        catalog="logistics",
+    ("prog_logistics", "property_accountability"): TableSpec(
+        catalog="prog_logistics",
         schema="property_accountability",
         table="lims_assets",
         domain="assets",
@@ -394,8 +394,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("LIMS-4403", "Emergency Generator 150kW", "TX", "M. Brooks", 78000.0, "IN_STORAGE"),
         ],
     ),
-    ("fire_administration", "fire_incident_reporting"): TableSpec(
-        catalog="fire_administration",
+    ("prog_fire_administration", "fire_incident_reporting"): TableSpec(
+        catalog="prog_fire_administration",
         schema="fire_incident_reporting",
         table="nfirs_incidents",
         domain="incidents",
@@ -416,8 +416,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("NFIRS-2025-003", "TX201", "TX", "321-EMS Call", 0.0),
         ],
     ),
-    ("grants_management", "subgrant_reviews"): TableSpec(
-        catalog="grants_management",
+    ("prog_grants_management", "subgrant_reviews"): TableSpec(
+        catalog="prog_grants_management",
         schema="subgrant_reviews",
         table="subgrant_closeout_review_obj",
         domain="finance",
@@ -439,8 +439,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("FGO-703", "SHSP", "TX", "gpd.reviewer3@fema.dhs.gov", 1250000.0, "APPROVED"),
         ],
     ),
-    ("finance", "disaster_relief_fund"): TableSpec(
-        catalog="finance",
+    ("prog_finance", "disaster_relief_fund"): TableSpec(
+        catalog="prog_finance",
         schema="disaster_relief_fund",
         table="drf_obligations_summary",
         domain="finance",
@@ -460,8 +460,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             (2025, "DRF-MAJ", 19800000000.0, 1100000000.0),
         ],
     ),
-    ("human_capital", "employees"): TableSpec(
-        catalog="human_capital",
+    ("prog_human_capital", "employees"): TableSpec(
+        catalog="prog_human_capital",
         schema="employees",
         table="workforce_roster",
         domain="people",
@@ -483,8 +483,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("EMP-103", "Public Assistance", "TX", "Taylor Chen", "t.chen@fema.dhs.gov", "CORE"),
         ],
     ),
-    ("procurement_and_acquisitions", "vendors"): TableSpec(
-        catalog="procurement_and_acquisitions",
+    ("prog_procurement_and_acquisitions", "vendors"): TableSpec(
+        catalog="prog_procurement_and_acquisitions",
         schema="vendors",
         table="vendor_master",
         domain="organizations",
@@ -505,8 +505,8 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
             ("VND-003", "Lone Star Mobile Housing Inc", "TX", "663900112455", "Y"),
         ],
     ),
-    ("reference_data", "jurisdictions"): TableSpec(
-        catalog="reference_data",
+    ("prog_reference_data", "jurisdictions"): TableSpec(
+        catalog="prog_reference_data",
         schema="jurisdictions",
         table="fips_counties",
         domain="organizations",
