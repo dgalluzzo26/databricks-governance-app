@@ -46,6 +46,7 @@ from backend.app.models.data_access import (
     DataAccessViewPage,
     MembershipAction,
     MembershipChange,
+    PlannedColumnTag,
     PlannedGrant,
     PlannedGroup,
     ReadinessCheck,
@@ -107,6 +108,11 @@ from backend.app.services.data_access_profile import (
 )
 from backend.app.services.data_access_schedule import quartz_cron_for_interval_minutes, snap_interval_minutes
 from backend.app.services.data_access_status import compute_access_status, is_principal_missing_error
+from backend.app.services.column_tag_propagation import (
+    ColumnTagRow,
+    build_alter_column_set_tags_sql,
+    plan_column_tag_propagation,
+)
 from backend.app.services.identity_attributes import ASSIGNMENT_ASSIGNED, IdentityAttributeService
 from backend.app.services.table_query import TableQuery, sort_and_filter
 from backend.app.services.warehouse_scaling import WarehouseScaler
@@ -231,6 +237,7 @@ class DataAccessService:
         self._group_loader = self._load_groups
         self._member_loader = self._load_members
         self._assignment_loader = self._load_assignments
+        self._column_tag_loader = self._load_column_tag_inputs
         self._apply_plan = self._apply_plan_impl
         # Catalogs the Admin SP has already been granted MANAGE/USE/SELECT on this process.
         self._ensured_catalogs: set[str] = set()
@@ -806,6 +813,8 @@ class DataAccessService:
             assignments = self._assignment_loader(settings)
         with phase("load.members"):
             members = self._member_loader(settings, groups)
+        with phase("load.column_tags"):
+            col_tag_rows, col_types, view_tables = self._column_tag_loader(settings)
         with phase("heal.orphans"):
             orphaned = self._heal_orphaned_principals()
         record_size("tag_rows", len(tags))
@@ -843,10 +852,27 @@ class DataAccessService:
                 actual_members=members,
                 orphaned_principals=orphaned,
             )
+            col_tags_planned = plan_column_tag_propagation(
+                settings,
+                tags,
+                col_tag_rows,
+                col_types,
+                view_tables=view_tables,
+            )
+            if col_tags_planned:
+                plan = plan.model_copy(
+                    update={
+                        "column_tags_to_set": col_tags_planned,
+                        "summary": plan.summary.model_copy(
+                            update={"column_tags_to_set": len(col_tags_planned)}
+                        ),
+                    }
+                )
         record_size("plan_groups", len(plan.groups))
         record_size("plan_grants_to_add", len(plan.grants_to_add))
         record_size("plan_grants_to_revoke", len(plan.grants_to_revoke))
         record_size("plan_membership_changes", len(plan.membership_changes))
+        record_size("plan_column_tags_to_set", len(plan.column_tags_to_set))
         record_size("eligible_objects", plan.summary.eligible_objects)
         if mode == "apply":
             with phase("apply"):
@@ -1702,6 +1728,85 @@ class DataAccessService:
             )
         return rows
 
+    def _load_column_tag_inputs(
+        self, settings: DataAccessSettings
+    ) -> tuple[list[ColumnTagRow], dict[tuple[str, str], str], set[str]]:
+        """Load column tags, SQL data types, and view names for enrolled catalogs.
+
+        Returns ``([], {}, set())`` when the SQL warehouse is not configured (e.g. unit tests).
+        """
+        if not self._sql.configured:
+            return [], {}, set()
+        enrolled = self.list_enrolled_catalogs(settings, fresh=False)
+        if not enrolled:
+            return [], {}, set()
+        catalog_filter = self._catalog_sql(settings, "catalog_name", enrolled)
+        table_catalog_filter = self._catalog_sql(settings, "table_catalog", enrolled)
+        tag_keys = {
+            *(k.lower() for k in settings.access_tag_keys if k.strip()),
+            *(k.lower() for k in settings.sensitivity_tag_keys if k.strip()),
+            (settings.data_type_tag_key or "data_type").strip().lower(),
+        }
+        keys_sql = ", ".join(string_literal(k) for k in sorted(tag_keys))
+
+        def query(label: str, sql: str) -> list[dict[str, Any]]:
+            with timed_call(label):
+                return self._sql.query(sql)
+
+        col_tag_raw, col_meta_raw, view_raw = run_parallel(
+            lambda: query(
+                "sql.read_column_tags",
+                f"""
+                SELECT catalog_name, schema_name, table_name, column_name, tag_name, tag_value
+                FROM system.information_schema.column_tags
+                WHERE lower(tag_name) IN ({keys_sql})
+                  {catalog_filter}
+                """,
+            ),
+            lambda: query(
+                "sql.read_column_types",
+                f"""
+                SELECT table_catalog, table_schema, table_name, column_name, data_type
+                FROM system.information_schema.columns
+                WHERE 1 = 1
+                  {table_catalog_filter}
+                """,
+            ),
+            lambda: query(
+                "sql.read_views",
+                f"""
+                SELECT table_catalog, table_schema, table_name
+                FROM system.information_schema.tables
+                WHERE upper(table_type) LIKE '%VIEW%'
+                  {table_catalog_filter}
+                """,
+            ),
+        )
+        col_tags = [
+            ColumnTagRow(
+                catalog=str(r["catalog_name"]),
+                schema=str(r["schema_name"]),
+                table=str(r["table_name"]),
+                column=str(r["column_name"]),
+                tag_name=str(r["tag_name"]),
+                tag_value="" if r.get("tag_value") is None else str(r["tag_value"]),
+            )
+            for r in col_tag_raw
+        ]
+        col_types = {
+            (
+                f"{r['table_catalog']}.{r['table_schema']}.{r['table_name']}".lower(),
+                str(r["column_name"]).lower(),
+            ): str(r["data_type"])
+            for r in col_meta_raw
+            if r.get("data_type")
+        }
+        view_tables = {
+            f"{r['table_catalog']}.{r['table_schema']}.{r['table_name']}".lower()
+            for r in view_raw
+        }
+        return col_tags, col_types, view_tables
+
     def _load_grants(self, settings: DataAccessSettings) -> list[ActualGrant]:
         """Read direct privileges whose grantee starts with the managed prefix."""
         prefix = settings.group_prefix.lower()
@@ -2028,7 +2133,7 @@ class DataAccessService:
                 concurrency=settings.membership_concurrency,
             )
         mark = self._report_step("apply.membership", errors, mark)
-        statements = len(plan.grants_to_add) + len(plan.grants_to_revoke)
+        statements = len(plan.grants_to_add) + len(plan.grants_to_revoke) + len(plan.column_tags_to_set)
         with (
             phase("apply.grants"),
             self._warehouse.capacity_for(
@@ -2046,8 +2151,45 @@ class DataAccessService:
                 failures,
                 concurrency=capacity.concurrency,
             )
-        self._report_step("apply.grants", errors, mark)
+            if plan.column_tags_to_set:
+                mark = self._report_step("apply.grants", errors, mark)
+                with phase("apply.column_tags"):
+                    self._apply_column_tags(
+                        plan.column_tags_to_set,
+                        errors,
+                        concurrency=capacity.concurrency,
+                    )
+                self._report_step("apply.column_tags", errors, mark)
+            else:
+                self._report_step("apply.grants", errors, mark)
         return plan.model_copy(update={"apply_errors": errors, "apply_failures": failures})
+
+    def _apply_column_tags(
+        self,
+        items: list[PlannedColumnTag],
+        errors: list[str],
+        *,
+        concurrency: int = 8,
+    ) -> None:
+        """Apply missing table access tags and ``data_type`` tags to sensitive columns."""
+        if not items:
+            return
+        logger.info("applying %d column tag update(s) (concurrency=%d)", len(items), concurrency)
+
+        def _apply_one(item: PlannedColumnTag) -> None:
+            sql = build_alter_column_set_tags_sql(item.full_name, item.column_name, item.tags_to_set)
+            with timed_call("sql.alter_column_tags"):
+                self._sql.execute(sql)
+
+        workers = max(1, min(concurrency, len(items)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_apply_one, item): item for item in items}
+            for fut in as_completed(futs):
+                item = futs[fut]
+                try:
+                    fut.result()
+                except Exception as exc:
+                    errors.append(f"column tags {item.full_name}.{item.column_name}: {exc}")
 
     @staticmethod
     def _report_step(step: str, errors: list[str], since: int) -> int:

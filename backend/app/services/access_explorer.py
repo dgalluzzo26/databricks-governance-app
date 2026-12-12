@@ -419,7 +419,7 @@ class AccessExplorerService:
                 )
                 continue
             raw_tags = tags_by_col.get(col_name, {})
-            tags = self._column_tag_map(raw_tags)
+            tags = self._column_tag_map(raw_tags, table_tags=object_tags)
             insights.append(
                 self._column_insight(
                     column_name=col_name,
@@ -912,13 +912,22 @@ class AccessExplorerService:
             for dim, column in first_column.values()
         ]
 
-    def _column_tag_map(self, raw: dict[str, str]) -> ColumnTagMap:
-        """Column tags read from a lower-case tag dict, using configured access, sensitivity, mask rule, and data type keys."""
+    def _column_tag_map(
+        self, raw: dict[str, str], table_tags: dict[str, str] | None = None
+    ) -> ColumnTagMap:
+        """Column tags read from a lower-case tag dict, using configured access, sensitivity, mask rule, and data type keys.
+
+        When a sensitive column has not yet received the table's access-path tags (e.g. before
+        the next Data Access sync propagates them), falls back to ``table_tags``.
+        """
         mask_rule_key, data_type_key = self._mask_rules.tag_keys()
         access_keys, _review_key, _review_value, separator = self._access_tag_keys()
         sens_keys = self._mask_rules.sensitivity_tag_keys()
+        merged_access = {
+            k: raw.get(k) or (table_tags or {}).get(k) or "" for k in access_keys
+        }
         return ColumnTagMap(
-            sensitivity_category=compose_access_path(raw, access_keys, separator),
+            sensitivity_category=compose_access_path(merged_access, access_keys, separator),
             sensitivity=compose_access_path(raw, sens_keys, separator),
             mask_rule=raw.get(mask_rule_key),
             data_type=raw.get(data_type_key),

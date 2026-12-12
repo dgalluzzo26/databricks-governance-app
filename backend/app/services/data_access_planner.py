@@ -444,6 +444,7 @@ def truncate_plan(plan: DataAccessPlan, limit: int = PLAN_ITEM_LIMIT) -> DataAcc
         "grants_to_add",
         "grants_to_revoke",
         "membership_changes",
+        "column_tags_to_set",
         "conflicts",
         "invalid_values",
     )

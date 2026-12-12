@@ -1061,8 +1061,17 @@ export interface DataAccessPlanSummary {
   grantsUnchanged: number;
   membersToAdd: number;
   membersToRemove: number;
+  columnTagsToSet?: number;
   conflicts: number;
   invalidValues: number;
+}
+
+/** One sensitive column whose missing access-path or data_type tags will be set by sync. */
+export interface PlannedColumnTag {
+  fullName: string;
+  columnName: string;
+  tagsToSet: Record<string, string>;
+  reason: string;
 }
 
 /** Identity-driven membership change for a managed group. */
@@ -1082,6 +1091,7 @@ export interface DataAccessPlan {
   grantsToAdd: DataAccessPlannedGrant[];
   grantsToRevoke: DataAccessPlannedGrant[];
   membershipChanges: DataAccessMembershipChange[];
+  columnTagsToSet?: PlannedColumnTag[];
   conflicts: DataAccessConflict[];
   invalidValues: string[];
   truncated: boolean;

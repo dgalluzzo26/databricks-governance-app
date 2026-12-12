@@ -370,6 +370,22 @@ class DataAccessConflict(ApiModel):
     reason: str
 
 
+class PlannedColumnTag(ApiModel):
+    """One sensitive column whose access-path and/or ``data_type`` tags will be set by sync.
+
+    Attributes:
+        full_name: Three-part table name ``catalog.schema.table``.
+        column_name: Column name on the table.
+        tags_to_set: Missing or drifted ``tag_key -> tag_value`` pairs to apply.
+        reason: Human-readable explanation.
+    """
+
+    full_name: str
+    column_name: str
+    tags_to_set: dict[str, str] = Field(default_factory=dict)
+    reason: str = ""
+
+
 class DataAccessPlanSummary(ApiModel):
     """Counts for a dry-run plan, used in history lists and KPIs.
 
@@ -398,6 +414,7 @@ class DataAccessPlanSummary(ApiModel):
     grants_unchanged: int = 0
     members_to_add: int = 0
     members_to_remove: int = 0
+    column_tags_to_set: int = 0
     conflicts: int = 0
     invalid_values: int = 0
 
@@ -425,6 +442,7 @@ class DataAccessPlan(ApiModel):
     grants_to_add: list[PlannedGrant] = Field(default_factory=list)
     grants_to_revoke: list[PlannedGrant] = Field(default_factory=list)
     membership_changes: list[MembershipChange] = Field(default_factory=list)
+    column_tags_to_set: list[PlannedColumnTag] = Field(default_factory=list)
     conflicts: list[DataAccessConflict] = Field(default_factory=list)
     invalid_values: list[str] = Field(default_factory=list)
     truncated: bool = False
