@@ -68,7 +68,7 @@ PROGRAMS: list[ProgramCatalogSpec] = [
         comment="ORR Recovery Directorate — Individual Assistance survivor registrations, inspections, payments, and mass care.",
         domain="finance",
         business_unit="ia",
-        default_source_system="individual_assistance",
+        default_source_system="nemis",
         schemas=[
             "survivor_registrations",
             "housing_inspections",
@@ -305,7 +305,7 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
         table="registrations",
         domain="people",
         business_unit="ia",
-        source_system="individual_assistance",
+        source_system="nemis",
         access_level="restricted",
         description="Individual Assistance disaster survivor registrations with PII masking and state row filter.",
         columns=[
@@ -331,7 +331,7 @@ RICH_TABLES: dict[tuple[str, str], TableSpec] = {
         table="disbursements",
         domain="finance",
         business_unit="ia",
-        source_system="individual_assistance",
+        source_system="nemis",
         access_level="restricted",
         description="Individual Assistance EFT grant disbursements with bank account masking.",
         columns=[

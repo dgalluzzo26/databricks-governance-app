@@ -11,7 +11,7 @@ Based on analysis of FEMADex_Tables.csv (59 catalogs, 18,889 objects):
    the 4 new subdomain schemas.
 3. Creates 8 pilot source-system catalogs (``src_<system>``) with ``ssz``, ``odp``, and
    ``data_products`` schemas:
-     - ``src_individual_assistance``
+     - ``src_nemis``
      - ``src_femago``
      - ``src_dts``
      - ``src_ifmis``
@@ -135,7 +135,7 @@ DOMAINS: dict[str, list[str]] = {
 }
 
 PILOT_SOURCE_SYSTEMS = [
-    "individual_assistance",
+    "nemis",
     "femago",
     "dts",
     "ifmis",
@@ -148,7 +148,7 @@ PILOT_SOURCE_SYSTEMS = [
 ALL_SOURCE_SYSTEMS = [*PILOT_SOURCE_SYSTEMS, "femadex"]
 
 BUSINESS_UNIT_BY_SOURCE: dict[str, str] = {
-    "individual_assistance": "ia",
+    "nemis": "ia",
     "femago": "gpd",
     "dts": "orr",
     "ifmis": "ocfo",
@@ -265,9 +265,9 @@ class TableSpec:
 # ---------------------------------------------------------------------------
 
 PILOT_TABLES: list[TableSpec] = [
-    # === 1. individual_assistance ===
+    # === 1. nemis ===
     TableSpec(
-        source_system="individual_assistance",
+        source_system="nemis",
         layer="ssz",
         table_name="nemis_rgsn",
         domain="people",
@@ -290,7 +290,7 @@ PILOT_TABLES: list[TableSpec] = [
         ],
     ),
     TableSpec(
-        source_system="individual_assistance",
+        source_system="nemis",
         layer="odp",
         table_name="nemis_ctg_elgy",
         domain="people",
@@ -313,7 +313,7 @@ PILOT_TABLES: list[TableSpec] = [
         ],
     ),
     TableSpec(
-        source_system="individual_assistance",
+        source_system="nemis",
         layer="odp",
         table_name="nemis_inspn",
         domain="assessments",
@@ -336,7 +336,7 @@ PILOT_TABLES: list[TableSpec] = [
         ],
     ),
     TableSpec(
-        source_system="individual_assistance",
+        source_system="nemis",
         layer="odp",
         table_name="nemis_emg_ext_financial",
         domain="finance",
@@ -359,7 +359,7 @@ PILOT_TABLES: list[TableSpec] = [
         ],
     ),
     TableSpec(
-        source_system="individual_assistance",
+        source_system="nemis",
         layer="data_products",
         table_name="ia_disaster_summary",
         domain="finance",
