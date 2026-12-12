@@ -9,7 +9,7 @@ export type HelpRole = "admin" | "approver" | "user";
 /**
  * Effective Help role from the (possibly View as–overlaid) user.
  *
- * Admins see only admin guides. Approvers see user + approver. Everyone else sees user.
+ * Admins see all guides (user + approver + admin). Approvers see user + approver. Everyone else sees user.
  */
 export function helpRoleFor(user: Pick<CurrentUser, "isAdmin" | "isApprover"> | null | undefined): HelpRole {
   if (user?.isAdmin) return "admin";
@@ -43,7 +43,7 @@ export function helpPageDescription(role: HelpRole): string {
  */
 export function visibleHelpDocs(docs: readonly HelpDoc[], role: HelpRole): HelpDoc[] {
   if (role === "admin") {
-    return docs.filter((doc) => doc.audiences.includes("admin"));
+    return [...docs];
   }
   if (role === "approver") {
     return docs.filter(

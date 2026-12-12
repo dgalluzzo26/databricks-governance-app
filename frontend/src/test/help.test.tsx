@@ -43,8 +43,12 @@ describe("helpAudience", () => {
     expect(helpRoleFor({ isAdmin: false, isApprover: false })).toBe("user");
   });
 
-  it("shows only admin guides for admins", () => {
-    expect(visibleHelpDocs(catalog, "admin").map((d) => d.slug)).toEqual(["masking-row-filters"]);
+  it("shows all guides (user, approver, and admin) for admins", () => {
+    expect(visibleHelpDocs(catalog, "admin").map((d) => d.slug)).toEqual([
+      "user",
+      "approver",
+      "masking-row-filters",
+    ]);
     expect(showHelpApiReference("admin")).toBe(true);
     expect(helpPageTitle("admin")).toBe("Admin guide");
   });
@@ -87,12 +91,12 @@ describe("MarkdownDoc", () => {
 });
 
 describe("Help", () => {
-  it("shows Admin guide tabs for admins by default", async () => {
+  it("shows User, Approver, and Admin guide tabs for admins by default", async () => {
     renderApp("/help");
     expect(await screen.findByRole("heading", { name: "Admin guide" })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Mental model" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Masking & row filters" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByRole("tab", { name: "User guide" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "User guide" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Approver guide" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Masking & row filters" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "API reference" })).toBeInTheDocument();
   });
 
